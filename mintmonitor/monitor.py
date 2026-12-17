@@ -49,6 +49,37 @@ def changes(previous, current, last_ip=None):
         events.append(("ip_changed", "Public IPv4 address changed."))
     return events
 
+class SignalWatch:
+    """Alert when a band's signal drops below a threshold, once per drop."""
+    def __init__(self, rsrp_threshold, sinr_threshold, cooldown_minutes):
+        self.limits = (("rsrp", "RSRP", "dBm", rsrp_threshold), ("sinr", "SINR", "dB", sinr_threshold))
+        self.cooldown = cooldown_minutes * 60
+        self.weak = {}
+        self.sent = {}
+
+    def check(self, current, now):
+        gateway = current.get("gateway") or {}
+        if gateway.get("status") != "available":
+            return []
+        events = []
+        for band in ("5g", "4g"):
+            info = (gateway.get("signal") or {}).get(band) or {}
+            readings = [(label, unit, limit, info[key]) for key, label, unit, limit in self.limits
+                        if info.get(key) is not None]
+            if not readings:
+                continue
+            # A missing reading keeps its last state, so it cannot cause a repeat alert.
+            state = self.weak.setdefault(band, {})
+            was_weak = any(state.values())
+            state.update({label: value < limit for label, _, limit, value in readings})
+            low = [f"{label} {value:g} {unit} (threshold {limit} {unit})"
+                   for label, unit, limit, value in readings if value < limit]
+            last = self.sent.get(band)
+            if low and not was_weak and (last is None or now - last >= self.cooldown):
+                self.sent[band] = now
+                events.append(("weak_signal", f"Weak {band.upper()} signal: {', '.join(low)}."))
+        return events
+
 class Monitor:
     def __init__(self, settings, storage):
         self.settings = settings
@@ -175,12 +206,17 @@ class Monitor:
     def loop(self, connection):
         last_ip = self.storage.last_ip(connection.id)
         previous = self.storage.latest("samples", connection.id)
+        watch = SignalWatch(self.settings.rsrp_threshold, self.settings.sinr_threshold,
+                            self.settings.signal_cooldown) if self.settings.signal_alerts else None
         while not self.stop.is_set():
             started = time.monotonic()
             try:
                 current = sample(connection)
                 self.storage.record("samples", connection.id, current)
-                for kind, message in changes(previous, current, last_ip):
+                found = changes(previous, current, last_ip)
+                if watch:
+                    found += watch.check(current, time.monotonic())
+                for kind, message in found:
                     self.storage.event(connection.id, kind, message)
                     notify(self.settings, connection, kind, message)
                 last_ip = current["public_ip"] or last_ip
