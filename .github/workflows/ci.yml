@@ -1,0 +1,26 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: node --check mintmonitor/static/app.js
+      - name: Build and smoke-test Docker Compose
+        env:
+          MINT_PASSWORD: ci-local-test-password
+        run: |
+          cp config.example.json config.json
+          docker compose up -d --build
+          trap 'docker compose logs; docker compose down -v' EXIT
+          curl --fail --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 30 http://127.0.0.1:8080/healthz
+          curl --fail -u admin:ci-local-test-password http://127.0.0.1:8080/api/v1/connections
+

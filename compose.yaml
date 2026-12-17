@@ -1,0 +1,27 @@
+services:
+  mint-internet:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${MINT_PUBLISH:-127.0.0.1}:8080:8080"
+    environment:
+      MINT_PASSWORD: ${MINT_PASSWORD:?Set a strong dashboard password in .env}
+      MINT_USERNAME: ${MINT_USERNAME:-admin}
+      MINT_API_TOKEN: ${MINT_API_TOKEN:-}
+      MINT_CONFIG: /config/config.json
+      MINT_WEBHOOK_URL: ${MINT_WEBHOOK_URL:-}
+      MINT_DISCORD_WEBHOOK: ${MINT_DISCORD_WEBHOOK:-}
+      MINT_TELEGRAM_TOKEN: ${MINT_TELEGRAM_TOKEN:-}
+      MINT_TELEGRAM_CHAT: ${MINT_TELEGRAM_CHAT:-}
+    volumes:
+      - mint-data:/data
+      - ./config.json:/config/config.json:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Permit unprivileged ICMP datagram sockets on Linux.
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
+volumes:
+  mint-data:
