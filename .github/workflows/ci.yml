@@ -1,0 +1,22 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: node --check mintmonitor/static/app.js
+      - run: docker build -t mint-internet:test .
+      - run: |
+          docker run -d --name mint-test -e MINT_PASSWORD=ci-local-test-password -e MINT_BIND=0.0.0.0 -p 127.0.0.1:8080:8080 mint-internet:test
+          trap 'docker logs mint-test; docker rm -f mint-test' EXIT
+          curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
+          curl --fail -u admin:ci-local-test-password http://127.0.0.1:8080/api/v1/connections

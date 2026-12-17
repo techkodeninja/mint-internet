@@ -1,0 +1,20 @@
+{
+  "interval": 60,
+  "retention_days": 30,
+  "connections": [
+    {
+      "id": "mint",
+      "name": "Mint Home Internet",
+      "gateway": "http://192.168.12.1",
+      "adapter": "tmi",
+      "ping_target": "1.1.1.1",
+      "ip_url": "https://api.ipify.org",
+      "interface": null,
+      "speed_host": null,
+      "speed_port": 5201,
+      "speed_interval": 3600,
+      "speed_seconds": 5,
+      "speed_bitrate": 100
+    }
+  ]
+}

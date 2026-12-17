@@ -1,0 +1,125 @@
+"""Administrator-owned configuration. No network targets are accepted via HTTP."""
+import ipaddress
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+def integer(value, name, low, high):
+    if isinstance(value, bool):
+        raise ValueError(f"{name}: expected integer")
+    try:
+        number = int(value)
+    except (ValueError, TypeError):
+        raise ValueError(f"{name}: expected integer") from None
+    if number < low or number > high or str(number) != str(value):
+        raise ValueError(f"{name}: expected integer between {low} and {high}")
+    return number
+
+def url(value, name, schemes=("https",), origin=False):
+    if not isinstance(value, str):
+        raise ValueError(f"{name}: expected URL")
+    parsed = urlsplit(value)
+    if parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+        raise ValueError(f"{name}: invalid URL")
+    if origin and (parsed.path not in ("", "/") or parsed.query):
+        raise ValueError(f"{name}: expected an origin without path or query")
+    return value.rstrip("/") if origin else value
+
+def host(value, name):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}", value):
+        raise ValueError(f"{name}: invalid host")
+    return value
+
+@dataclass(frozen=True)
+class Connection:
+    id: str
+    name: str
+    gateway: str | None
+    adapter: str
+    ping_target: str
+    ip_url: str
+    interface: str | None
+    speed_host: str | None
+    speed_port: int
+    speed_interval: int
+    speed_seconds: int
+    speed_bitrate: int
+
+    @classmethod
+    def parse(cls, data):
+        ident = data.get("id", "")
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", ident):
+            raise ValueError("connection id must be a lowercase slug")
+        name = data.get("name", ident)
+        if not isinstance(name, str) or not 1 <= len(name) <= 80:
+            raise ValueError("invalid connection name")
+        adapter = data.get("adapter", "tmi")
+        if adapter not in ("tmi", "none"):
+            raise ValueError("adapter must be tmi or none")
+        gateway = data.get("gateway", "http://192.168.12.1") if adapter == "tmi" else None
+        if gateway is not None:
+            gateway = url(gateway, "gateway", ("http", "https"), origin=True)
+        if adapter == "tmi" and not gateway:
+            raise ValueError("tmi adapter needs a gateway origin")
+        interface = data.get("interface")
+        if interface is not None:
+            # Source IPv4 address, rather than a device name, also works with iperf3.
+            interface = str(ipaddress.IPv4Address(interface))
+        speed_host = data.get("speed_host")
+        return cls(ident, name, gateway, adapter,
+                   host(data.get("ping_target", "1.1.1.1"), "ping_target"),
+                   url(data.get("ip_url", "https://api.ipify.org"), "ip_url"),
+                   interface, host(speed_host, "speed_host") if speed_host else None,
+                   integer(data.get("speed_port", 5201), "speed_port", 1, 65535),
+                   integer(data.get("speed_interval", 3600), "speed_interval", 300, 86400),
+                   integer(data.get("speed_seconds", 5), "speed_seconds", 1, 15),
+                   integer(data.get("speed_bitrate", 100), "speed_bitrate Mbps", 1, 2000))
+
+@dataclass(frozen=True)
+class Settings:
+    connections: tuple
+    db: str
+    interval: int
+    retention: int
+    bind: str
+    port: int
+    username: str
+    password: str
+    token: str
+    webhook: str | None
+    discord: str | None
+    telegram_token: str
+    telegram_chat: str
+
+    @classmethod
+    def load(cls):
+        path = os.environ.get("MINT_CONFIG")
+        raw = json.loads(Path(path).read_text()) if path else {"connections": [{"id": "home", "name": "Home internet"}]}
+        entries = raw.get("connections", [])
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 16:
+            raise ValueError("configure 1 to 16 connections")
+        connections = tuple(Connection.parse(entry) for entry in entries)
+        if len({c.id for c in connections}) != len(connections):
+            raise ValueError("connection ids must be unique")
+        password = os.environ.get("MINT_PASSWORD", "")
+        if len(password) < 12:
+            raise ValueError("set MINT_PASSWORD to a strong password of at least 12 characters")
+        token = os.environ.get("MINT_API_TOKEN", "")
+        if token and len(token) < 24:
+            raise ValueError("MINT_API_TOKEN must be at least 24 characters")
+        username = os.environ.get("MINT_USERNAME", "admin")
+        if ":" in username or not username:
+            raise ValueError("invalid username")
+        webhook = os.environ.get("MINT_WEBHOOK_URL")
+        discord = os.environ.get("MINT_DISCORD_WEBHOOK")
+        return cls(connections, os.environ.get("MINT_DB", "data/monitor.sqlite3"),
+                   integer(raw.get("interval", 60), "interval", 15, 3600),
+                   integer(raw.get("retention_days", 30), "retention_days", 1, 365),
+                   os.environ.get("MINT_BIND", "127.0.0.1"),
+                   integer(os.environ.get("MINT_PORT", "8080"), "port", 1, 65535),
+                   username, password, token, url(webhook, "webhook") if webhook else None,
+                   url(discord, "discord webhook") if discord else None,
+                   os.environ.get("MINT_TELEGRAM_TOKEN", ""), os.environ.get("MINT_TELEGRAM_CHAT", ""))
