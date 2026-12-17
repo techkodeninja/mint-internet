@@ -7,6 +7,7 @@ import secrets
 import sys
 from .credentials import Credentials, load_dotenv
 from .ddns import parse_ddns
+from .g4ar import local_gateway
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -103,6 +104,7 @@ class Settings:
     password_hash: str | None = None
     bootstrap: bool = False
     secure_cookie: bool = False
+    auth_gateway: str | None = None
 
     @classmethod
     def load(cls):
@@ -119,11 +121,24 @@ class Settings:
         credential_path = os.environ.get("MINT_CREDENTIAL_FILE", str(Path(db).parent / "credentials.json"))
         saved = Credentials(credential_path).read()
         saved_hash = saved.get("dashboard_hash")
-        if saved_hash is not None and (not isinstance(saved_hash,str) or not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{64}",saved_hash)):
-            raise ValueError("Invalid dashboard password hash in credential file")
         password = os.environ.get("MINT_PASSWORD", "")
+        tmi = [c for c in connections if c.adapter == "tmi"]
+        gateway_available = len(tmi) == 1 and local_gateway(tmi[0].gateway)
+        # Preserve existing separate-password installations unless explicitly switched.
+        default_mode = "gateway" if gateway_available and not (saved_hash or password) else "dashboard"
+        mode = raw.get("auth_mode", default_mode)
+        if mode not in ("gateway", "dashboard"):
+            raise ValueError("auth_mode must be gateway or dashboard")
+        auth_gateway = None
+        if mode == "gateway":
+            if not gateway_available:
+                raise ValueError("gateway auth_mode requires exactly one TMI gateway with a literal local IPv4 address")
+            auth_gateway = tmi[0].id
+            password, saved_hash = "", None
+        elif saved_hash is not None and (not isinstance(saved_hash,str) or not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{64}",saved_hash)):
+            raise ValueError("Invalid dashboard password hash in credential file")
         bootstrap = False
-        if not saved_hash and len(password) < 12:
+        if not auth_gateway and not saved_hash and len(password) < 12:
             if not password and sys.stdin.isatty() and os.environ.get("MINT_BIND", "127.0.0.1") == "127.0.0.1":
                 password = secrets.token_urlsafe(24)
                 bootstrap = True
@@ -132,7 +147,7 @@ class Settings:
         token = os.environ.get("MINT_API_TOKEN", "")
         if token and len(token) < 24:
             raise ValueError("MINT_API_TOKEN must be at least 24 characters")
-        username = os.environ.get("MINT_USERNAME", "admin")
+        username = "admin" if auth_gateway else os.environ.get("MINT_USERNAME", "admin")
         if ":" in username or not username:
             raise ValueError("invalid username")
         secure_cookie = os.environ.get("MINT_SECURE_COOKIE","0")
@@ -148,4 +163,4 @@ class Settings:
                    username, password, token, url(webhook, "webhook") if webhook else None,
                    url(discord, "discord webhook") if discord else None,
                    os.environ.get("MINT_TELEGRAM_TOKEN", ""), os.environ.get("MINT_TELEGRAM_CHAT", ""),
-                   credential_path, saved_hash, bootstrap, secure_cookie == "1")
+                   credential_path, saved_hash, bootstrap, secure_cookie == "1", auth_gateway)

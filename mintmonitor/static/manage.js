@@ -17,6 +17,7 @@
     if (state.id === c.id && state.enabled === c.management_enabled) return;
     state.id = c.id; state.enabled = c.management_enabled; clear();
     status(state.enabled ? "Load the current gateway configuration to make changes." :
+      c.gateway_login ? "Sign out and sign in with the gateway admin password to enable management." :
       "Management not enabled. Enter your gateway admin password under Settings to connect and save.");
     controls();
   });

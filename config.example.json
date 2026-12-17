@@ -1,4 +1,5 @@
 {
+  "auth_mode": "gateway",
   "interval": 60,
   "retention_days": 30,
   "connections": [

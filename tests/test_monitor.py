@@ -37,8 +37,12 @@ class ConfigTests(unittest.TestCase):
                 Connection.parse(entry)
 
     def test_secrets_required(self):
-        with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
-            Settings.load()
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ, {}, clear=True):
+            p=Path(d)/"config.json"
+            p.write_text(json.dumps({"auth_mode":"dashboard","connections":[{"id":"mint"}]}))
+            os.environ.update(MINT_CONFIG=str(p),MINT_DB=str(Path(d)/"db"))
+            with patch("mintmonitor.config.sys.stdin.isatty",return_value=False),self.assertRaises(ValueError):
+                Settings.load()
 
 class GatewayTests(unittest.TestCase):
     def test_allowlist(self):

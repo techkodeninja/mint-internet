@@ -42,6 +42,9 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(p.stat().st_mode),0o600)
     def test_bootstrap_and_restart(self):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{"MINT_DB":str(Path(d)/"db")},clear=True):
+            config=Path(d)/"config.json"
+            config.write_text(json.dumps({"auth_mode":"dashboard","connections":[{"id":"mint"}]}))
+            os.environ["MINT_CONFIG"]=str(config)
             with patch("mintmonitor.config.sys.stdin.isatty",return_value=True):
                 settings=Settings.load()
             self.assertTrue(settings.bootstrap)

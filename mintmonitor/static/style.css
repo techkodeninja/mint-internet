@@ -74,3 +74,5 @@ body.login-page{display:flex;flex-direction:column;justify-content:center;align-
 .account-actions .aside-note{margin:0}
 #logout-status:empty{display:none}
 @media(max-width:700px){.account-actions{margin:0;display:flex;flex-wrap:wrap;align-items:center}.account-actions .aside-note{display:none}.login-panel{padding:24px}}
+
+.settings-form[hidden]{display:none}
