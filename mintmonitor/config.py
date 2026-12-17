@@ -102,6 +102,7 @@ class Settings:
     credential_path: str | None = None
     password_hash: str | None = None
     bootstrap: bool = False
+    secure_cookie: bool = False
 
     @classmethod
     def load(cls):
@@ -134,6 +135,9 @@ class Settings:
         username = os.environ.get("MINT_USERNAME", "admin")
         if ":" in username or not username:
             raise ValueError("invalid username")
+        secure_cookie = os.environ.get("MINT_SECURE_COOKIE","0")
+        if secure_cookie not in ("0","1"):
+            raise ValueError("MINT_SECURE_COOKIE must be 0 or 1")
         webhook = os.environ.get("MINT_WEBHOOK_URL")
         discord = os.environ.get("MINT_DISCORD_WEBHOOK")
         return cls(connections, db,
@@ -144,4 +148,4 @@ class Settings:
                    username, password, token, url(webhook, "webhook") if webhook else None,
                    url(discord, "discord webhook") if discord else None,
                    os.environ.get("MINT_TELEGRAM_TOKEN", ""), os.environ.get("MINT_TELEGRAM_CHAT", ""),
-                   credential_path, saved_hash, bootstrap)
+                   credential_path, saved_hash, bootstrap, secure_cookie == "1")

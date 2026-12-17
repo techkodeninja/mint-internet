@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Sign in | Mint Internet</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-shell">
+    <div class="brand login-brand"><span class="mark" aria-hidden="true">M</span><span>Mint Internet<small>NETWORK MONITOR</small></span></div>
+    <article class="panel login-panel">
+      <h1>Sign in</h1>
+      <p class="muted">Use your dashboard credentials, not your gateway password.</p>
+      <form id="login-form" method="post" action="/api/v1/auth/login" class="settings-form">
+        <label for="login-username">Username
+          <input id="login-username" name="username" value="admin" autocomplete="username" required autofocus>
+        </label>
+        <label for="login-password">Password
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p id="login-status" class="login-error" role="alert" hidden></p>
+        <button id="login-submit" type="submit">Sign in</button>
+      </form>
+      <p class="login-help">First launch? Use the dashboard password you configured or the temporary password shown in your terminal.</p>
+    </article>
+    <footer>Self-hosted monitor</footer>
+  </main>
+</body>
+</html>

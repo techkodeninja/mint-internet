@@ -5,7 +5,8 @@ const fmt = (n, digits = 1, suffix = "") => typeof n === "number" && Number.isFi
 const when = ts => ts ? new Date(ts * 1000).toLocaleString() : "—";
 const state = {busy: false, charts: [], selection: null};
 async function api(path) {
-  const response = await fetch("/api/v1/" + path, {cache: "no-store"});
+  const response = await fetch("/api/v1/" + path, {cache: "no-store",headers:{"X-Mint-Session":"required"}});
+  if (response.status === 401) { location.replace("/login"); throw new Error("Session expired."); }
   if (!response.ok) throw new Error("API request failed (" + response.status + ").");
   return response.json();
 }
@@ -127,5 +128,6 @@ el("refresh").addEventListener("click", refresh);
 el("connection").addEventListener("change", () => { state.selection = el("connection").value; refresh(); });
 el("hours").addEventListener("change", refresh);
 window.addEventListener("resize", renderCharts);
+window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 refresh();
 setInterval(refresh, 30000);

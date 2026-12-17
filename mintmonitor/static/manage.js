@@ -22,7 +22,8 @@
   });
   async function request(id, resource, body) {
     const response = await fetch("/api/v1/connections/" + encodeURIComponent(id) + "/" + resource,
-      body === undefined ? {cache:"no-store"} : {method:"POST",headers:{"Content-Type":"application/json","X-Mint-Action":"confirmed"},body:JSON.stringify(body),cache:"no-store"});
+      body === undefined ? {cache:"no-store",headers:{"X-Mint-Session":"required"}} : {method:"POST",headers:{"Content-Type":"application/json","X-Mint-Action":"confirmed","X-Mint-Session":"required"},body:JSON.stringify(body),cache:"no-store"});
+    if (response.status === 401) { location.replace("/login"); throw new Error("Session expired."); }
     let result;
     try { result = await response.json(); } catch { throw new Error("Gateway request failed."); }
     if (!response.ok) throw new Error(result.error || "Gateway request failed.");

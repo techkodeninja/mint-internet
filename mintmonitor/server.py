@@ -15,6 +15,7 @@ from .credentials import Credentials, password_hash, verify_password
 from .g4ar import ManagementError, managers_for, G4AR, local_gateway
 from .integrations import diagnostics, prometheus
 from .ookla import OoklaError
+from .sessions import Sessions, LoginThrottle, cookie_token, session_cookie, ATTEMPT_WINDOW
 
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -22,7 +23,21 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/manage.js": ("manage.js", "text/javascript; charset=utf-8"),
           "/control.js": ("control.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8")}
+PUBLIC_ASSETS = {"/login":("login.html","text/html; charset=utf-8"),
+                 "/login.js":("login.js","text/javascript; charset=utf-8"),
+                 "/style.css":ASSETS["/style.css"]}
 TRANSFER_SIZE = 8 * 1024 * 1024
+
+def verify_login(username, password, settings):
+    if not isinstance(username,str) or not isinstance(password,str):
+        return False
+    try:
+        user_ok = hmac.compare_digest(username.encode(),settings.username.encode())
+        password_ok = (verify_password(password,settings.password_hash) if settings.password_hash else
+                       hmac.compare_digest(password.encode(),settings.password.encode()))
+        return user_ok and password_ok
+    except UnicodeError:
+        return False
 
 def authorized(header, settings):
     if header.startswith("Bearer ") and settings.token:
@@ -30,10 +45,8 @@ def authorized(header, settings):
     if header.startswith("Basic "):
         try:
             raw = base64.b64decode(header[6:], validate=True)
-            if settings.password_hash:
-                username,password = raw.decode().split(":",1)
-                return hmac.compare_digest(username.encode(),settings.username.encode()) and verify_password(password,settings.password_hash)
-            return hmac.compare_digest(raw, f"{settings.username}:{settings.password}".encode())
+            username,password = raw.decode().split(":",1)
+            return verify_login(username,password,settings)
         except (ValueError, UnicodeError):
             return False
     return False
@@ -45,6 +58,8 @@ def handler_factory(settings, storage, monitor=None):
     connections = {c.id:c for c in settings.connections}
     managers = managers_for(settings.connections,saved.get("gateways"))
     admin_lock = threading.RLock()
+    sessions = Sessions()
+    login_throttle = LoginThrottle()
     transfer_lock = threading.Lock()
     diagnostic_lock = threading.Lock()
     transfer_payload = None
@@ -76,7 +91,7 @@ def handler_factory(settings, storage, monitor=None):
             self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Referrer-Policy","no-referrer")
             self.send_header("X-Frame-Options","DENY")
-            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
             for key,value in (extra or {}).items(): self.send_header(key,value)
             self.end_headers()
             try: self.wfile.write(data)
@@ -85,16 +100,94 @@ def handler_factory(settings, storage, monitor=None):
         def json(self,code,value,extra=None):
             self.send(code,json.dumps(value,allow_nan=False).encode(),extra=extra)
 
+        def session_token(self):
+            return cookie_token(self.headers.get("Cookie",""))
+
+        def session_valid(self):
+            return sessions.valid(self.session_token())
+
+        def browser_request(self):
+            # Do not reuse Basic credentials cached by browsers from older
+            # versions of the dashboard after users log out.
+            return self.headers.get("Sec-Fetch-Mode") is not None or self.headers.get("X-Mint-Session") == "required"
+
+        def redirect(self, location):
+            self.send(303,b"",extra={"Location":location})
+
+        def api_role(self):
+            # Only API clients may use the legacy Authorization header. Cache
+            # one password verification for a request that also calls admin().
+            if hasattr(self,"_api_role"): return self._api_role
+            header = self.headers.get("Authorization","")
+            self._api_role = None
+            if self.browser_request():
+                return None
+            if header.startswith("Basic "):
+                ticket = login_throttle.begin(self.client_address[0])
+                if ticket is None:
+                    self._api_role = "limited"
+                else:
+                    valid = authorized(header,active)
+                    login_throttle.finish(ticket,valid)
+                    if valid: self._api_role = "admin"
+            elif header.startswith("Bearer ") and authorized(header,active):
+                self._api_role = "monitor"
+            return self._api_role
+
+        def rate_limited(self):
+            self.json(429,{"error":"Too many login attempts. Try again in one minute."},{"Retry-After":str(ATTEMPT_WINDOW)})
+
         def auth(self):
-            if authorized(self.headers.get("Authorization",""),active): return True
-            self.json(401,{"error":"Authentication required"},{"WWW-Authenticate":'Basic realm="Mint Internet", charset="UTF-8"'})
+            if self.session_valid(): return True
+            role = self.api_role()
+            if role in ("admin","monitor"): return True
+            if role == "limited": self.rate_limited(); return False
+            # Never emit a Basic challenge: browsers must show the login page.
+            self.json(401,{"error":"Authentication required. Sign in again."})
             return False
 
         def admin(self):
-            header = self.headers.get("Authorization","")
-            if header.startswith("Basic ") and authorized(header,active): return True
-            self.json(403,{"error":"Dashboard administrator authentication required."})
+            if self.session_valid(): return True
+            role = self.api_role()
+            if role == "admin": return True
+            if role == "limited": self.rate_limited(); return False
+            code = 401 if self.browser_request() else 403
+            self.json(code,{"error":"Dashboard administrator authentication required."})
             return False
+
+        def login(self):
+            if not self.action(): return
+            raw = self.read_body(16384)
+            if raw is None: return
+            try:
+                body = json.loads(raw)
+                if (not isinstance(body,dict) or set(body)!={"username","password"}
+                        or not isinstance(body["username"],str) or not isinstance(body["password"],str)):
+                    raise ValueError
+            except (ValueError,UnicodeError):
+                self.json(400,{"error":"Invalid login request."}); return
+            ticket = login_throttle.begin(self.client_address[0])
+            if ticket is None:
+                self.rate_limited(); return
+            with admin_lock:
+                valid = verify_login(body["username"],body["password"],active)
+                login_throttle.finish(ticket,valid)
+                if not valid:
+                    self.json(401,{"error":"Incorrect username or password."}); return
+                sessions.revoke(self.session_token())
+                token = sessions.create()
+            self.json(200,{"status":"signed_in"},{"Set-Cookie":session_cookie(token,active.secure_cookie)})
+
+        def logout(self):
+            if not self.action(): return
+            raw = self.read_body(1024)
+            if raw is None: return
+            try:
+                if json.loads(raw) != {}: raise ValueError
+            except (ValueError,UnicodeError):
+                self.json(400,{"error":"Invalid logout request."}); return
+            sessions.revoke(self.session_token())
+            self.json(200,{"status":"signed_out"},{"Set-Cookie":session_cookie(secure=active.secure_cookie)})
 
         def action(self,media="application/json"):
             if (self.headers.get("X-Mint-Action")=="confirmed" and
@@ -123,9 +216,18 @@ def handler_factory(settings, storage, monitor=None):
 
         def do_GET(self):
             nonlocal transfer_payload
+            self.__dict__.pop("_api_role",None)
             parsed = urlsplit(self.path)
             if parsed.path=="/healthz":
                 self.json(200,{"status":"ok"}); return
+            if parsed.path == "/":
+                if not self.session_valid():
+                    self.redirect("/login"); return
+            if parsed.path == "/login" and self.session_valid():
+                self.redirect("/"); return
+            if parsed.path in PUBLIC_ASSETS:
+                file,content_type=PUBLIC_ASSETS[parsed.path]
+                self.send(200,(STATIC/file).read_bytes(),content_type); return
             if not self.auth(): return
             if parsed.path in ASSETS:
                 file,content_type=ASSETS[parsed.path]
@@ -185,7 +287,12 @@ def handler_factory(settings, storage, monitor=None):
 
         def do_POST(self):
             nonlocal active,managers
+            self.__dict__.pop("_api_role",None)
             path=urlsplit(self.path).path
+            if path == "/api/v1/auth/login":
+                self.login(); return
+            if path == "/api/v1/auth/logout":
+                self.logout(); return
             parts=path.strip("/").split("/")
             connection_route=len(parts)==5 and parts[:3]==["api","v1","connections"] and parts[3] in connections
             resource=parts[4] if connection_route else None
@@ -220,7 +327,9 @@ def handler_factory(settings, storage, monitor=None):
                     with admin_lock:
                         store.update(lambda data:data.update({"dashboard_hash":hashed}))
                         active=replace(active,password="",password_hash=hashed,bootstrap=False)
-                    self.json(200,{"status":"saved","message":"Password saved. Sign in using the new password."});return
+                        sessions.clear()
+                    self.json(200,{"status":"saved","message":"Password saved. Sign in using the new password."},
+                              {"Set-Cookie":session_cookie(secure=active.secure_cookie)});return
                 cid=parts[3]; c=connections[cid]
                 if resource=="credentials":
                     if not store or c.adapter!="tmi" or not local_gateway(c.gateway):raise ManagementError("Local TMI gateway and persistent storage required.",409)
