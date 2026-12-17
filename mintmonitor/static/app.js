@@ -90,6 +90,7 @@ async function refresh() {
     const c = result.connections.find(item => item.id === prior) || result.connections[0];
     if (!c) throw new Error("No configured connections.");
     select.value = c.id; state.selection = c.id;
+    document.dispatchEvent(new CustomEvent("mint-connection", {detail:c}));
     const hours = Number(el("hours").value), base = "connections/" + encodeURIComponent(c.id) + "/";
     const [history, speeds, events] = await Promise.all([api(base + "history?hours=" + hours + "&limit=10000"),api(base + "speeds?hours=" + hours + "&limit=1000"),api(base + "events?limit=30")]);
     const last = c.latest, gateway = last?.gateway;

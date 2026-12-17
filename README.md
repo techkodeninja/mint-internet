@@ -1,13 +1,14 @@
 # Mint Internet
 
-A small, self-hosted monitor for Mint Home MINTernet, T-Mobile Home Internet, and ordinary internet connections. It provides a private dashboard, versioned read-only REST API, SQLite history, ICMP latency and 5G/LTE telemetry, optional throughput tests, and notifications.
+A small, self-hosted monitor for Mint Home MINTernet, T-Mobile Home Internet, and ordinary internet connections. It provides a private dashboard, versioned REST API, SQLite history, ICMP latency and 5G/LTE telemetry, optional throughput tests, and notifications.
 
-This is an independent project, not an official Mint Mobile or T-Mobile product. The gateway API is unofficial and firmware-dependent. No subscriber-account API, billing, credentials, SIM identifiers, or gateway write operations are implemented.
+This is an independent project, not an official Mint Mobile or T-Mobile product. The gateway API is unofficial and firmware-dependent. Subscriber-account management, billing, SIM identifiers, and firmware updates are not implemented. Optional TMO-G4AR management uses only the configured local gateway admin credentials.
 
 ## Features
 
 - Online/offline probe status, public IPv4, average latency, and sample-based 24-hour availability.
-- Read-only local TMI gateway adapter. Shows available 4G/5G bands, signal metrics (RSRP, RSRQ, SINR, RSSI), bars, PCI, model/firmware and gateway uptime when returned.
+- Local TMI monitoring adapter. Shows available 4G/5G bands, signal metrics (RSRP, RSRQ, SINR, RSSI), bars, PCI, model/firmware and gateway uptime when returned.
+- Optional TMO-G4AR administration: edit existing SSIDs/passwords/broadcast and band assignment, toggle supported radios, view connected devices, and request a reboot.
 - Connection selector; independent connection history and event logs.
 - Time-windowed latency, 5G RSRP, and upload/download graphs.
 - Scheduled, rate-limited iperf3 throughput tests (disabled by default).
@@ -85,7 +86,28 @@ Only allowlisted non-secret telemetry is stored. If a gateway returns an unsuppo
 curl --fail --max-time 8 'http://192.168.12.1/TMI/v1/gateway?get=signal'
 ```
 
-Do not share raw gateway output publicly; it may contain sensitive identifiers. Mint's actual model and firmware have not been tested against this application. The TMI format is based on publicly documented community observations (see references); the adapter may need to be extended once the gateway model and a redacted example response are known. A generic `none` adapter works without proprietary telemetry. Reboot, Wi-Fi changes, cloud account login, and firmware adjustments are intentionally excluded.
+Do not share raw gateway output publicly; it may contain sensitive identifiers. The generic TMI format is based on community observations (see references). A generic `none` adapter works without proprietary telemetry. Optional management targets TMO-G4AR v2 firmware; it has been tested against a simulated gateway, not physical Mint/T-Mobile hardware.
+
+### TMO-G4AR Wi-Fi and gateway administration
+
+By default gateway administration is **disabled**. The gateway account is separate from the dashboard login and Wi-Fi password. Use the current **gateway admin password** (typically printed on the device label unless you changed it). Only enable management for trusted LAN gateways you own/administer, and connect the monitor by Ethernet so Wi-Fi changes cannot cut off management access.
+
+For a native Linux launch with one TMI gateway:
+
+```bash
+export MINT_CONFIG="$PWD/config.json"
+read -rsp "Dashboard password: " MINT_PASSWORD; echo; export MINT_PASSWORD
+read -rsp "Gateway admin password: " MINT_GATEWAY_PASSWORD; echo; export MINT_GATEWAY_PASSWORD
+python3 -m mintmonitor
+```
+
+Open the dashboard using HTTPS or an encrypted SSH tunnel, sign in, then select **Gateway settings → Load Wi-Fi settings**. Edit the existing SSID, optionally enter a new Wi-Fi password (leave blank to keep the current one), change broadcast/band options or supported radio state, then click **Apply Wi-Fi changes** and confirm. A verified result means the selected fields were read back successfully. You may also load connected devices or explicitly confirm a reboot. Wi-Fi changes and reboot can interrupt connectivity.
+
+For Docker Compose, set `MINT_GATEWAY_PASSWORD` in the protected local `.env` and recreate the service. For systemd, set it in the root-owned environment file and restart the service. For multiple TMI connections in a native deployment, use `MINT_GATEWAY_PASSWORD_<ID>` (uppercase slug, hyphens replaced with underscores, e.g. `MINT_GATEWAY_PASSWORD_MINT`), not the generic variable. For multi-gateway Docker deployments, pass each corresponding variable into the container explicitly. The monitoring token remains read-only: management requires dashboard Basic authentication. Gateway management is only enabled for configured TMI connections with a literal private/local IPv4 origin.
+
+**Compatibility and precautions:** The implementation targets the community-documented G4AR firmware 1.00.18 shape: `auth/login`, `network/configuration/v2?get=ap` and `?set=ap`, `network/telemetry?get=clients`, and `gateway/reset?set=reboot`. It requires the v2 `ssids` array and rejects unknown settings, missing/masked Wi-Fi keys, and stale revisions. The complete current AP configuration stays on the server; only allowlisted fields are modified and transmitted back to the gateway. Passwords and bearer tokens are never returned to the browser or stored in SQLite. The app makes one write request and checks readback; if the outcome is uncertain, reload over Ethernet before retrying. It does not automatically roll back or replay changes. Firmware can reject certain changes even when the fields are present.
+
+SSID creation/deletion, channel selection, firewall/port forwarding, account settings, and factory reset are **not** supported. The gateway API is unofficial. A typical gateway uses plain HTTP on the LAN; its login and Wi-Fi key travel unencrypted between the monitor and gateway, so keep that network trusted and never expose the gateway API publicly.
 
 ### Scheduled speed tests
 
@@ -109,7 +131,7 @@ Event kinds: `outage`, `recovered`, `ip_changed`. Notifications are sent once pe
 
 ## API
 
-The read-only API returns JSON. Times are Unix seconds (UTC); numbers with unavailable measurements are null. Authenticate using HTTP Basic, or configure `MINT_API_TOKEN` and pass `Authorization: Bearer <token>`. Avoid putting credentials in command history or URLs. For example, from the monitor host:
+The monitoring API returns JSON. Times are Unix seconds (UTC); numbers with unavailable measurements are null. Authenticate using HTTP Basic, or configure `MINT_API_TOKEN` and pass `Authorization: Bearer <token>`. Avoid putting credentials in command history or URLs. For example, from the monitor host:
 
 ```bash
 # curl prompts for the dashboard password.
@@ -127,6 +149,17 @@ curl -u admin 'http://127.0.0.1:8080/api/v1/connections/mint/history?hours=6&lim
 | `/api/v1/connections/{id}/events` | Recent events (newest first) |
 
 History and speeds accept `hours` (1–8760; default 24) and `limit` (1–10000; default 1000). Events accepts `limit` up to 1000. All other application endpoints require authentication. The API never accepts a user-supplied network target or arbitrary gateway command.
+
+Optional management routes (dashboard Basic auth only):
+
+| Method / endpoint | Result |
+| --- | --- |
+| GET `/api/v1/connections/{id}/wifi` | Redacted Wi-Fi settings and revision |
+| POST `/api/v1/connections/{id}/wifi` | Apply explicitly confirmed allowlisted changes |
+| GET `/api/v1/connections/{id}/clients` | Connected devices |
+| POST `/api/v1/connections/{id}/reboot` | Confirmed reboot request |
+
+POST requests require JSON and `X-Mint-Action: confirmed`. Wi-Fi update body format: `{"revision":"<revision from GET>","confirm":true,"ssids":[{"index":0,"name":"New SSID"}]}`. Optional per-SSID changes: `password`, `broadcast`, `bands` (array of `2.4ghz` and/or `5.0ghz`). Optional `radios` maps a band to a boolean. Reboot body: `{"confirm":true,"action":"reboot"}`. A stale revision or unverified write returns HTTP 409. Monitoring Bearer tokens cannot call these routes.
 
 Example status fields (illustrative):
 
@@ -177,10 +210,10 @@ For a persistent systemd installation, install the code under `/opt/mint-interne
 
 ```bash
 python3 -m unittest discover -s tests -v
-node --check mintmonitor/static/app.js
+node --check mintmonitor/static/app.js && node --check mintmonitor/static/manage.js
 ```
 
-The tests cover configuration validation, gateway parsing/fallback, sensitive-field filtering, probe behavior, database/history/retention, transitions, and HTTP authentication and read-only routes. The GitHub Actions workflow also builds and smoke-tests Docker. The unit tests use simulated telemetry and do not require your hardware or internet connection.
+The tests cover configuration validation, gateway parsing/fallback, sensitive-field filtering, probe behavior, database/history/retention, transitions, and HTTP authentication, management authorization and CSRF protection, sanitized gateway responses, safe readback, and simulated Wi-Fi writes and reboot. The GitHub Actions workflow also builds and smoke-tests Docker. The unit tests use simulated telemetry and do not require your hardware or internet connection.
 
 ## References
 

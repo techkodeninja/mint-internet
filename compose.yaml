@@ -8,6 +8,7 @@ services:
       MINT_PASSWORD: ${MINT_PASSWORD:?Set a strong dashboard password in .env}
       MINT_USERNAME: ${MINT_USERNAME:-admin}
       MINT_API_TOKEN: ${MINT_API_TOKEN:-}
+      MINT_GATEWAY_PASSWORD: ${MINT_GATEWAY_PASSWORD:-}
       MINT_CONFIG: /config/config.json
       MINT_WEBHOOK_URL: ${MINT_WEBHOOK_URL:-}
       MINT_DISCORD_WEBHOOK: ${MINT_DISCORD_WEBHOOK:-}

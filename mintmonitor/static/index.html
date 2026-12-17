@@ -7,11 +7,12 @@
   <title>Mint Internet | Network monitor</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
+  <script defer src="/manage.js"></script>
 </head>
 <body>
   <aside>
     <a class="brand" href="/"><span class="mark" aria-hidden="true">M</span><span>Mint Internet<small>NETWORK MONITOR</small></span></a>
-    <nav aria-label="Dashboard sections"><a href="#overview" class="nav-link">Overview</a><a href="#radio" class="nav-link">Cellular signal</a><a href="#performance" class="nav-link">Performance</a><a href="#events" class="nav-link">Events</a></nav>
+    <nav aria-label="Dashboard sections"><a href="#overview" class="nav-link">Overview</a><a href="#radio" class="nav-link">Cellular signal</a><a href="#performance" class="nav-link">Performance</a><a href="#events" class="nav-link">Events</a><a href="#management" class="nav-link">Gateway settings</a></nav>
     <p class="aside-note"><span class="dot neutral"></span> Self-hosted instance</p>
   </aside>
   <main>
@@ -48,6 +49,25 @@
     <section id="events" class="section">
       <div class="section-title"><div><h2>Recent events</h2><p>Connectivity transitions and IP changes</p></div></div>
       <article class="panel event-panel"><ul id="event-list"><li class="muted">No events yet.</li></ul></article>
+    </section>
+    <section id="management" class="section">
+      <div class="section-title"><div><h2>Gateway settings</h2><p>TMO-G4AR · Local administration</p></div><button id="load-wifi" type="button" disabled>Load Wi-Fi settings</button></div>
+      <article class="panel">
+        <p id="manage-status" role="status" aria-live="polite">Waiting for connection details…</p>
+        <div id="manage-controls" hidden>
+          <p class="manage-warning">Changing Wi-Fi names, passwords or radios can disconnect wireless devices. Use Ethernet while making changes. Existing passwords are never displayed.</p>
+          <form id="wifi-form">
+            <div id="ssid-rows"></div>
+            <div id="radio-settings" class="radio-controls"></div>
+            <button type="submit" id="save-wifi">Apply Wi-Fi changes</button>
+          </form>
+        </div>
+        <div class="manage-actions">
+          <button id="load-clients" type="button" disabled>View connected devices</button>
+          <button id="reboot-gateway" class="danger" type="button" disabled>Reboot gateway</button>
+        </div>
+        <div id="client-results" hidden><h3>Connected devices</h3><ul id="client-list"></ul></div>
+      </article>
     </section>
     <footer>Independent project · Not affiliated with Mint Mobile or T-Mobile</footer>
   </main>
