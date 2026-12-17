@@ -16,8 +16,8 @@ from mintmonitor.g4ar import AP_GET, AP_SET, CLIENTS, LOGIN, REBOOT, G4AR, Manag
 from mintmonitor.server import handler_factory
 from mintmonitor.storage import Storage
 
-AP = {"2.4ghz":{"isRadioEnabled":True,"channel":"Auto","unrelated":7},
-      "5.0ghz":{"isRadioEnabled":True,"channel":"Auto"},
+AP = {"2.4ghz":{"isRadioEnabled":True,"channel":"Auto","transmissionPower":"100%","unrelated":7},
+      "5.0ghz":{"isRadioEnabled":True,"channel":"Auto","transmissionPower":"50%"},
       "bandSteering":{"isEnabled":True},
       "ssids":[{"ssidName":"Original","wpaKey":"old-password","2.4ghzSsid":True,
                 "5.0ghzSsid":True,"isBroadcastEnabled":True,"encryptionVersion":"WPA2/WPA3","guest":False}]}
@@ -80,6 +80,39 @@ class GatewayTests(unittest.TestCase):
         self.assertFalse(self.gateway.ap["2.4ghz"]["isRadioEnabled"])
         self.assertNotIn("new-secure-password",json.dumps(result))
         self.assertEqual(self.gateway.writes,1)
+    def test_radio_power_verified_independently(self):
+        wifi = self.client.wifi()
+        self.assertEqual(wifi["powers"], {"2.4ghz":"100%","5.0ghz":"50%"})
+        self.assertEqual(wifi["power_options"], [50,100])
+        self.assertEqual(wifi["power_range"], {"min":10,"max":100})
+        with patch("mintmonitor.g4ar.time.sleep"):
+            result = self.client.update({"revision":wifi["revision"],"confirm":True,
+                                         "powers":{"2.4ghz":50,"5.0ghz":100}})
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["wifi"]["powers"], {"2.4ghz":"50%","5.0ghz":"100%"})
+        self.assertEqual(self.gateway.ap["2.4ghz"]["unrelated"], 7)
+        self.assertEqual(self.gateway.ap["ssids"], AP["ssids"])
+        self.assertEqual(self.gateway.writes, 1)
+
+    def test_radio_power_unverified_never_replays(self):
+        wifi = self.client.wifi()
+        self.gateway.ignore = True
+        with patch("mintmonitor.g4ar.time.sleep"), self.assertRaises(ManagementError) as e:
+            self.client.update({"revision":wifi["revision"],"confirm":True,"powers":{"2.4ghz":50}})
+        self.assertEqual(e.exception.status,409)
+        self.assertEqual(self.gateway.writes,1)
+
+    def test_radio_power_missing_or_unknown_format(self):
+        del self.gateway.ap["2.4ghz"]["transmissionPower"]
+        self.gateway.ap["5.0ghz"]["transmissionPower"] = 100
+        wifi = self.client.wifi()
+        self.assertEqual(wifi["powers"], {})
+        for band in ("2.4ghz","5.0ghz"):
+            with self.assertRaises(ManagementError) as e:
+                self.client.update({"revision":wifi["revision"],"confirm":True,"powers":{band:50}})
+            self.assertEqual(e.exception.status,400)
+        self.assertEqual(self.gateway.writes,0)
+
     def test_stale_revision_and_validation(self):
         wifi = self.client.wifi()
         for invalid in ("bad", "é"*64):
@@ -118,6 +151,28 @@ class GatewayTests(unittest.TestCase):
             G4AR(self.connection,"wrong").wifi()
 
 class ValidationTests(unittest.TestCase):
+    def test_other_current_power_preserved(self):
+        ap = copy.deepcopy(AP)
+        ap["2.4ghz"]["transmissionPower"] = "25%"
+        updated, checks = plan_changes(ap, {"confirm":True,"powers":{"5.0ghz":100}})
+        self.assertEqual(updated["2.4ghz"]["transmissionPower"],"25%")
+        self.assertEqual(checks,[("radio","5.0ghz","transmissionPower","100%")])
+        self.assertEqual(ap["5.0ghz"]["transmissionPower"],"50%")
+
+    def test_custom_radio_power(self):
+        for value in (10,25,73,99,100):
+            with self.subTest(value=value):
+                updated, _ = plan_changes(AP,{"confirm":True,"powers":{"2.4ghz":value}})
+                self.assertEqual(updated["2.4ghz"]["transmissionPower"],f"{value}%")
+                self.assertEqual(updated["5.0ghz"],AP["5.0ghz"])
+
+    def test_invalid_radio_power(self):
+        for powers in ({"2.4ghz":9},{"2.4ghz":101},{"2.4ghz":150},
+                       {"2.4ghz":True},{"2.4ghz":"50"},{"2.4ghz":50.0},
+                       {"6ghz":50},[],None):
+            with self.subTest(powers=powers), self.assertRaises(ManagementError):
+                plan_changes(AP,{"confirm":True,"powers":powers})
+
     def test_invalid_fields(self):
         invalid = [{"ssid":[{}]}, {"ssids":[{"index":0,"name":"A"*33}]},
                    {"ssids":[{"index":0,"bands":[]}]},{"ssids":[{"index":0,"channel":36}]},
@@ -154,7 +209,7 @@ class ApiManagementTests(unittest.TestCase):
                     req("wifi","Bearer token-read-only-test-1234")
                 self.assertEqual(error.exception.code,403)
                 wifi = req("wifi",basic)
-                update = {"revision":wifi["revision"],"confirm":True,"ssids":[{"index":0,"name":"Updated"}]}
+                update = {"revision":wifi["revision"],"confirm":True,"ssids":[{"index":0,"name":"Updated"}],"powers":{"2.4ghz":50}}
                 for arguments in ((basic,False,None),(basic,True,"cross-site"),("Bearer token-read-only-test-1234",True,None)):
                     auth,header,site=arguments
                     with self.assertRaises(HTTPError) as error:
@@ -166,5 +221,6 @@ class ApiManagementTests(unittest.TestCase):
                 self.assertEqual(result["status"],"verified")
                 self.assertEqual(self.gateway.writes,1)
                 self.assertNotIn("old-password",json.dumps(result))
+                self.assertEqual(result["wifi"]["powers"]["2.4ghz"],"50%")
             finally:
                 http.shutdown(); http.server_close(); thread.join()

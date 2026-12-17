@@ -14,7 +14,7 @@ This is an independent project, not an official Mint Mobile or T-Mobile product.
 
 - Online/offline probe status, public IPv4, average latency, and sample-based 24-hour availability.
 - Local TMI monitoring adapter. Shows available 4G/5G bands, signal metrics (RSRP, RSRQ, SINR, RSSI), bars, PCI, model/firmware and gateway uptime when returned.
-- Optional TMO-G4AR administration: edit existing SSIDs/passwords/broadcast and band assignment, toggle supported radios, view connected devices, and request a reboot.
+- Optional TMO-G4AR administration: edit existing SSIDs/passwords/broadcast and band assignment, toggle supported radios, adjust exposed Wi-Fi radio transmit power, view connected devices, and request a reboot.
 - Connection selector; independent connection history and event logs.
 - Time-windowed latency, 5G RSRP, and upload/download graphs.
 - Scheduled, rate-limited iperf3 throughput tests (disabled by default).
@@ -117,6 +117,8 @@ python3 -m mintmonitor
 ```
 
 Open the dashboard using HTTPS or an encrypted SSH tunnel, sign in, then select **Gateway settings → Load Wi-Fi settings**. Edit the existing SSID, optionally enter a new Wi-Fi password (leave blank to keep the current one), change broadcast/band options or supported radio state, then click **Apply Wi-Fi changes** and confirm. A verified result means the selected fields were read back successfully. You may also load connected devices or explicitly confirm a reboot. Wi-Fi changes and reboot can interrupt connectivity.
+
+**Wi-Fi radio transmit power (experimental):** When the gateway returns a recognized `transmissionPower` percentage field, the dashboard shows the current value independently for 2.4 GHz and 5 GHz and lets you enter an integer from 10% to 100%, with quick presets at 50% and 100%. The presets follow the community [HINT Control 1.16.0 release](https://github.com/zacharee/ArcadyanKVD21Control/releases); the custom range is an experimental dashboard input limit, not a verified range for every G4AR firmware. The firmware may reject or ignore custom percentages. Other existing percentage values are displayed and preserved unless changed. If the field is missing or has a different format, the control is disabled. This is Wi-Fi transmit power, not cellular tower signal strength, and the percentage does not measure actual RF output. Values outside 10–100%, including values above 100%, cannot be written. Use Ethernet when testing; the app verifies configuration readback, not physical transmit power.
 
 For Docker Compose, set `MINT_GATEWAY_PASSWORD` in the protected local `.env` and recreate the service. For systemd, set it in the root-owned environment file and restart the service. For multiple TMI connections in a native deployment, use `MINT_GATEWAY_PASSWORD_<ID>` (uppercase slug, hyphens replaced with underscores, e.g. `MINT_GATEWAY_PASSWORD_MINT`), not the generic variable. For multi-gateway Docker deployments, pass each corresponding variable into the container explicitly. The monitoring token remains read-only: management requires dashboard Basic authentication. Gateway management is only enabled for configured TMI connections with a literal private/local IPv4 origin.
 
@@ -229,7 +231,7 @@ Optional management routes (dashboard Basic auth only):
 | GET `/api/v1/connections/{id}/clients` | Connected devices |
 | POST `/api/v1/connections/{id}/reboot` | Confirmed reboot request |
 
-POST requests require JSON and `X-Mint-Action: confirmed`. Wi-Fi update body format: `{"revision":"<revision from GET>","confirm":true,"ssids":[{"index":0,"name":"New SSID"}]}`. Optional per-SSID changes: `password`, `broadcast`, `bands` (array of `2.4ghz` and/or `5.0ghz`). Optional `radios` maps a band to a boolean. Reboot body: `{"confirm":true,"action":"reboot"}`. A stale revision or unverified write returns HTTP 409. Monitoring Bearer tokens cannot call these routes.
+POST requests require JSON and `X-Mint-Action: confirmed`. Wi-Fi update body format: `{"revision":"<revision from GET>","confirm":true,"ssids":[{"index":0,"name":"New SSID"}]}`. Optional per-SSID changes: `password`, `broadcast`, `bands` (array of `2.4ghz` and/or `5.0ghz`). Optional `radios` maps a band to a boolean; optional `powers` maps a band to an integer from 10 to 100 (for example, `"powers":{"2.4ghz":50,"5.0ghz":100}`). GET reports recognized current percentage strings in `powers` and recommended presets in `power_options`, and experimental input limits in `power_range`. Reboot body: `{"confirm":true,"action":"reboot"}`. A stale revision or unverified write returns HTTP 409. Monitoring Bearer tokens cannot call these routes.
 
 Example status fields (illustrative):
 

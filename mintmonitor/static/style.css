@@ -14,6 +14,14 @@
 .radio-controls,.manage-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .radio-controls label,#ssid-rows .radio-controls label{flex-direction:row-reverse;display:flex;align-items:center;gap:6px;justify-content:flex-end}
 .radio-controls input{accent-color:var(--mint)}
+#radio-settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));align-items:stretch}
+#radio-settings fieldset{display:flex;flex-direction:column;gap:12px;border:1px solid var(--line);border-radius:8px;padding:12px;min-width:0}
+#radio-settings legend{color:var(--mint);font-size:13px;font-weight:650;padding:0 7px}
+#radio-settings .power-setting{flex-direction:column;align-items:stretch;gap:6px}
+#radio-settings input[type="number"]{width:100%;background:var(--sidebar);color:var(--text);font:inherit;border:1px solid var(--line);border-radius:7px;padding:10px}
+#radio-settings small{color:var(--muted);line-height:1.4}
+.power-presets{display:flex;gap:8px;flex-wrap:wrap}
+.power-presets button{padding:6px 12px}
 .manage-actions{margin-top:18px}
 .danger{color:var(--bad)}
 #save-wifi{justify-self:start}
