@@ -1,4 +1,4 @@
-"""Authenticated dashboard and versioned read-only REST API."""
+"""Authenticated dashboard, monitoring API and opt-in gateway management."""
 import base64
 import hmac
 import json
@@ -8,9 +8,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .g4ar import ManagementError, managers_for
+
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/manage.js": ("manage.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8")}
 
 def authorized(header, settings):
@@ -26,11 +29,13 @@ def authorized(header, settings):
 
 def handler_factory(settings, storage):
     connections = {c.id: c for c in settings.connections}
+    managers = managers_for(settings.connections)
     def status(connection):
         last = storage.latest("samples", connection.id)
         return {
             "id": connection.id, "name": connection.name, "adapter": connection.adapter,
             "gateway_url": connection.gateway, "ping_target": connection.ping_target,
+            "management_enabled": connection.id in managers,
             "speed_enabled": bool(connection.speed_host), "interval_seconds": settings.interval,
             "latest": last, "stale": last is None or time.time() - last["ts"] > max(180, settings.interval * 3),
             "uptime_24h": storage.uptime(connection.id, time.time() - 86400),
@@ -82,6 +87,9 @@ def handler_factory(settings, storage):
             parts = parsed.path.strip("/").split("/")
             if len(parts) == 5 and parts[:3] == ["api", "v1", "connections"] and parts[3] in connections:
                 cid, resource = parts[3:]
+                if resource in ("wifi", "clients"):
+                    self.management(cid, resource)
+                    return
                 if resource == "status":
                     self.json(200, status(connections[cid]))
                     return
@@ -103,8 +111,56 @@ def handler_factory(settings, storage):
                     return
             self.json(404, {"error": "Not found"})
 
+        def management(self, cid, resource, body=None):
+            # Existing bearer tokens retain monitoring-only privileges.
+            if not self.headers.get("Authorization", "").startswith("Basic ") or not authorized(self.headers.get("Authorization", ""), settings):
+                self.json(403, {"error": "Gateway management requires dashboard administrator authentication."})
+                return
+            manager = managers.get(cid)
+            if manager is None:
+                self.json(403, {"error": "Gateway management is not configured for this connection."})
+                return
+            try:
+                if resource == "wifi":
+                    result = manager.wifi() if body is None else manager.update(body)
+                elif resource == "clients" and body is None:
+                    result = manager.clients()
+                elif resource == "reboot" and body is not None:
+                    result = manager.reboot(body)
+                else:
+                    self.json(405, {"error": "Unsupported management operation."})
+                    return
+                self.json(200, result)
+            except ManagementError as error:
+                self.json(error.status, {"error": str(error)})
+
         def do_POST(self):
-            self.json(405, {"error": "Read-only service"}, {"Allow": "GET"})
+            parts = urlsplit(self.path).path.strip("/").split("/")
+            if len(parts) != 5 or parts[:3] != ["api", "v1", "connections"] or parts[3] not in managers or parts[4] not in ("wifi", "reboot"):
+                self.json(405, {"error": "Management operation not enabled."}, {"Allow": "GET"})
+                return
+            if not self.headers.get("Authorization", "").startswith("Basic ") or not authorized(self.headers.get("Authorization", ""), settings):
+                self.json(403, {"error": "Gateway management requires dashboard administrator authentication."})
+                return
+            # A non-simple custom header with no CORS and JSON prevents browser CSRF;
+            # same-origin fetch metadata is also checked when present.
+            if (self.headers.get("X-Mint-Action") != "confirmed" or
+                self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none") or
+                self.headers.get_content_type() != "application/json"):
+                self.json(403, {"error": "Management requests require same-origin JSON and X-Mint-Action."})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 16384 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError
+                self.connection.settimeout(10)
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError
+            except (ValueError, UnicodeError, OSError):
+                self.json(400, {"error": "Invalid management request body."})
+                return
+            self.management(parts[3], parts[4], body)
 
     return Handler
 
