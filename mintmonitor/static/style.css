@@ -54,3 +54,23 @@
 #speed-settings-form select{max-width:100%;width:100%}
 #speed-settings-form a,.speed-options a{color:var(--mint)}
 #speed-ookla-consent p{line-height:1.5}
+
+/* The login page uses the dashboard palette without its navigation grid. */
+.login-page{display:grid;place-items:center;min-height:100vh;padding:24px 16px;background:radial-gradient(ellipse at 50% 0%,var(--panel),var(--bg) 72%)}
+.login-shell{width:min(100%,430px);padding:0;margin:0;display:flex;flex-direction:column;gap:24px}
+.login-brand{justify-content:center}
+.login-panel{padding:32px;box-shadow:0 20px 55px #0002}
+.login-panel h1{margin:0 0 8px;font-size:28px;letter-spacing:-.025em}
+.login-panel .settings-form{margin-top:24px;gap:16px}
+.login-panel label{font-weight:600}
+.login-panel .settings-form input{width:100%;font-size:16px;min-height:44px}
+.login-panel .settings-form input:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+.login-panel #login-submit{justify-self:stretch;background:var(--mint);color:#103a2b;border-color:var(--mint);min-height:44px}
+.login-panel #login-submit:hover{filter:brightness(1.06)}
+.login-error{margin:0;border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:10px;font-size:13px;line-height:1.4}
+.login-help{margin:20px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+.login-shell footer{text-align:center;margin:0;color:var(--muted)}
+.account-actions{margin-top:auto;display:grid;gap:8px}
+.account-actions .aside-note{margin:0}
+#logout-status:empty{display:none}
+@media(max-width:700px){.account-actions{margin:0;display:flex;flex-wrap:wrap;align-items:center}.account-actions .aside-note{display:none}.login-panel{padding:24px}}

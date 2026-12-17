@@ -7,6 +7,7 @@ services:
     environment:
       MINT_PASSWORD: ${MINT_PASSWORD:?Set a strong dashboard password in .env}
       MINT_USERNAME: ${MINT_USERNAME:-admin}
+      MINT_SECURE_COOKIE: ${MINT_SECURE_COOKIE:-0}
       MINT_API_TOKEN: ${MINT_API_TOKEN:-}
       MINT_GATEWAY_PASSWORD: ${MINT_GATEWAY_PASSWORD:-}
       MINT_CONFIG: /config/config.json

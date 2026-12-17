@@ -138,7 +138,10 @@ class ApiTests(unittest.TestCase):
 
     def test_unauthenticated(self):
         self.assertEqual(self.req("/healthz")[0],200)
-        for path in ("/","/api/v1/connections","/app.js"):
+        self.assertIn(b"Sign in",self.req("/")[1])
+        self.assertIn(b"Sign in",self.req("/login")[1])
+        self.assertEqual(self.req("/style.css")[0],200)
+        for path in ("/api/v1/connections","/app.js"):
             with self.assertRaises(HTTPError) as exc:
                 self.req(path)
             self.assertEqual(exc.exception.code,401)
@@ -149,7 +152,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(json.loads(data)["connections"][0]["latest"]["latency_ms"],12)
         code,data = self.req("/api/v1/connections/test/history?hours=1", "Bearer token-with-24-characters")
         self.assertEqual(len(json.loads(data)["items"]),1)
-        self.assertIn(b"Internet health",self.req("/",self.basic)[1])
+        self.assertIn(b"Sign in",self.req("/",self.basic)[1])
         self.assertIn(b"refresh()",self.req("/app.js",self.basic)[1])
 
     def test_validation_and_readonly(self):

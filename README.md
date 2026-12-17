@@ -6,7 +6,7 @@ This is an independent project, not an official Mint Mobile or T-Mobile product.
 
 ## Features
 
-- Password-protected first-run setup on an interactive localhost instance; permanent dashboard password stored as a salted PBKDF2 hash.
+- Web-based username/password login, sign out, and revocable browser sessions; first-run setup on interactive localhost with a permanent salted PBKDF2 password hash.
 - Automatic literal `.env` and local `config.json` loading; verified per-gateway administrator credentials saved from Settings.
 - On-demand Ookla or iperf3 internet speed tests and browser-to-monitor throughput tests, packet loss and RTT variation.
 - Read-only serving-cell details, fixed-target diagnostics, multi-link overview and light/dark themes.
@@ -19,7 +19,7 @@ This is an independent project, not an official Mint Mobile or T-Mobile product.
 - Time-windowed latency, 5G RSRP, and upload/download graphs.
 - Guided Ookla CLI setup and per-connection automatic speed test scheduling; optional rate-limited iperf3 (disabled by default unless configured).
 - Outage, recovery, and public IP change alerts via generic webhooks, Discord, or Telegram.
-- Password-protected dashboard and HTTP Basic or optional Bearer token API authentication.
+- Cookie-session dashboard authentication and explicit HTTP Basic or optional Bearer token API authentication.
 - Persistent SQLite storage and configurable retention.
 - Docker Compose deployment without third-party Python packages.
 
@@ -71,7 +71,7 @@ The configuration file is trusted operator input, read at startup; restart after
 | `connections[].speed_seconds` | 5 seconds per direction; 1–15 |
 | `connections[].speed_bitrate` | 100 Mbps target per direction; 1–2000 |
 
-Set `MINT_PASSWORD` (minimum 12 characters; use a strong randomly generated secret), `MINT_USERNAME` (default admin), and optionally `MINT_API_TOKEN` (minimum 24 characters). Other runtime settings: `MINT_CONFIG`, `MINT_DB`, `MINT_BIND` (native default 127.0.0.1), and `MINT_PORT` (default 8080).
+Set `MINT_PASSWORD` (minimum 12 characters; use a strong randomly generated secret), `MINT_USERNAME` (default admin), and optionally `MINT_API_TOKEN` (minimum 24 characters). Other runtime settings: `MINT_CONFIG`, `MINT_DB`, `MINT_BIND` (native default 127.0.0.1), and `MINT_PORT` (default 8080). Set `MINT_SECURE_COOKIE=1` for HTTPS-only deployments (including reverse proxies); the default 0 allows native HTTP localhost/SSH-tunnel access.
 
 ### Multiple internet connections / UniFi dual WAN
 
@@ -105,7 +105,13 @@ cp -n config.example.json config.json
 python3 -m mintmonitor
 ```
 
-If no dashboard password was configured or saved, in an interactive terminal with the default localhost binding the app prints a randomly generated temporary password. Open the dashboard with that password, choose **Settings → Save dashboard password**, then sign in again using the permanent password. The temporary credential is never saved. Select your TMI link and enter its local admin password under **Settings → Connect and save**. The app verifies the gateway login and AP schema before saving, and management becomes available immediately. You can disable stored gateway management from Settings. A protected `data/credentials.json` (mode 0600, or the same directory as the configured database) stores the salted dashboard hash and gateway admin passwords; the latter must be recoverable for local gateway authentication and are not encrypted at rest. Never publish this file or send it to a third party. Saved credentials override startup environment values. Do not expose HTTP Basic over untrusted networks; use HTTPS or an SSH tunnel. Headless or non-loopback first-time startup still requires a strong `MINT_PASSWORD` or previously saved dashboard password.
+If no dashboard password was configured or saved, in an interactive terminal with the default localhost binding the app prints a randomly generated temporary password. Open the dashboard with that password, choose **Settings → Save dashboard password**, then sign in again using the permanent password. The temporary credential is never saved. Select your TMI link and enter its local admin password under **Settings → Connect and save**. The app verifies the gateway login and AP schema before saving, and management becomes available immediately. You can disable stored gateway management from Settings. A protected `data/credentials.json` (mode 0600, or the same directory as the configured database) stores the salted dashboard hash and gateway admin passwords; the latter must be recoverable for local gateway authentication and are not encrypted at rest. Never publish this file or send it to a third party. Saved credentials override startup environment values. Do not expose the login or authenticated API over untrusted HTTP networks; use HTTPS or an SSH tunnel. Headless or non-loopback first-time startup still requires a strong `MINT_PASSWORD` or previously saved dashboard password.
+
+### Web login and sessions
+
+Open the dashboard URL in a browser. The dedicated sign-in page uses the same dashboard username and password as before; it does **not** use your gateway password. Existing stored passwords and startup credentials continue to work. There is a **Sign out** button in the navigation. Sessions are issued as random opaque, HttpOnly, SameSite=Strict cookies; the server tracks them in memory, expires inactive sessions after an hour and all sessions after 12 hours, and revokes the relevant session on sign-out. A restart or dashboard password change invalidates all sessions, requiring a fresh sign-in. Dashboard polling counts as activity. The login and Basic API password attempts are rate-limited (eight concurrent/failed attempts per peer per minute, with an overall limit of 60); a reverse proxy may cause multiple clients to share the same peer limit.
+
+For a reverse proxy such as Nginx Proxy Manager, use HTTPS and set `MINT_SECURE_COOKIE=1` so the browser sends session cookies only over HTTPS. Stop using HTTP on untrusted LANs or across the internet; without TLS credentials and cookies are not protected in transit. The native loopback-only HTTP interface remains available by default for local use or SSH tunneling. Deploy separate instances on separate hostnames if possible, because cookies are scoped to hostnames, not ports.
 
 Optionally use a mode-0600 `.env` for native Linux; the application reads literal assignments automatically without executing shell syntax. Existing environment values override `.env` settings, and `config.json` is detected automatically when `MINT_CONFIG` is omitted. For a shell launch using environment variables with one TMI gateway:
 
@@ -213,7 +219,7 @@ Set `MINT_DDNS_TOKEN_MINT` in `.env` to a zone-scoped DNS edit token. The app ve
 
 ## API
 
-The monitoring API returns JSON. Times are Unix seconds (UTC); numbers with unavailable measurements are null. Authenticate using HTTP Basic, or configure `MINT_API_TOKEN` and pass `Authorization: Bearer <token>`. Avoid putting credentials in command history or URLs. For example, from the monitor host:
+The monitoring API returns JSON. Times are Unix seconds (UTC); numbers with unavailable measurements are null. API clients authenticate by sending an explicit HTTP Basic Authorization header, or configure `MINT_API_TOKEN` and pass `Authorization: Bearer <token>`. Browser clients use the dashboard session cookie. The server no longer sends a Basic authentication challenge; API clients should send credentials preemptively. Avoid putting credentials in command history or URLs. For example, from the monitor host:
 
 ```bash
 # curl prompts for the dashboard password.
@@ -230,9 +236,9 @@ curl -u admin 'http://127.0.0.1:8080/api/v1/connections/mint/history?hours=6&lim
 | `/api/v1/connections/{id}/speeds` | Throughput test history |
 | `/api/v1/connections/{id}/events` | Recent events (newest first) |
 
-History and speeds accept `hours` (1–8760; default 24) and `limit` (1–10000; default 1000). Events accepts `limit` up to 1000. All other application endpoints require authentication. `GET /metrics` is also available for authenticated monitoring clients. The browser speed endpoints, local settings, diagnostics, manual speed test, speed settings and gateway credential routes require administrator Basic authentication and explicit same-origin actions for transfers/writes. The API never accepts a user-supplied network target or arbitrary gateway command.
+History and speeds accept `hours` (1–8760; default 24) and `limit` (1–10000; default 1000). Events accepts `limit` up to 1000. The login page, its static assets and the login/logout routes are accessible without a session; other application endpoints require authentication. `GET /metrics` is also available for authenticated monitoring clients. The browser speed endpoints, local settings, diagnostics, manual speed test, speed settings and gateway credential routes require an administrator session or explicit API Basic authentication and same-origin actions for transfers/writes. The API never accepts a user-supplied network target or arbitrary gateway command.
 
-Optional management routes (dashboard Basic auth only):
+Optional management routes (dashboard session or explicit API Basic auth; monitoring tokens are read-only):
 
 | Method / endpoint | Result |
 | --- | --- |
@@ -243,7 +249,7 @@ Optional management routes (dashboard Basic auth only):
 
 POST requests require JSON and `X-Mint-Action: confirmed`. Wi-Fi update body format: `{"revision":"<revision from GET>","confirm":true,"ssids":[{"index":0,"name":"New SSID"}]}`. Optional per-SSID changes: `password`, `broadcast`, `bands` (array of `2.4ghz` and/or `5.0ghz`). Optional `radios` maps a band to a boolean; optional `powers` maps a band to an integer from 10 to 100 (for example, `"powers":{"2.4ghz":50,"5.0ghz":100}`). GET reports recognized current percentage strings in `powers` and quick presets in `power_options`, community-reported reference values in `power_reference_options`, and experimental input limits in `power_range`. Reboot body: `{"confirm":true,"action":"reboot"}`. A stale revision or unverified write returns HTTP 409. Monitoring Bearer tokens cannot call these routes.
 
-Speed settings: POST `/api/v1/connections/{id}/speed-settings` with administrator Basic auth, `X-Mint-Action: confirmed` and JSON such as `{"provider":"ookla","automatic":true,"interval":21600,"accept_ookla":true,"confirm":true}`. Only use `accept_ookla:true` after reviewing and accepting the provider terms and privacy notice. Provider may be `off`, `iperf3` or `ookla`. Iperf3 requires the configured target; its allowed interval is 300–86400 seconds, while Ookla allows 3600–86400. The setup request may download the fixed vendor archive if the official executable is not present. `POST /api/v1/connections/{id}/speed-test` with `{"confirm":true}` starts an asynchronous manual check using the selected provider. GET status includes `speed_provider`, `speed_automatic`, `speed_interval`, `speed_next` (Unix time or null), readiness and setup availability. `speeds` results may include provider, latency, jitter, packet loss and a sanitized failure message.
+Speed settings: POST `/api/v1/connections/{id}/speed-settings` with administrator session or explicit API Basic auth, `X-Mint-Action: confirmed` and JSON such as `{"provider":"ookla","automatic":true,"interval":21600,"accept_ookla":true,"confirm":true}`. Only use `accept_ookla:true` after reviewing and accepting the provider terms and privacy notice. Provider may be `off`, `iperf3` or `ookla`. Iperf3 requires the configured target; its allowed interval is 300–86400 seconds, while Ookla allows 3600–86400. The setup request may download the fixed vendor archive if the official executable is not present. `POST /api/v1/connections/{id}/speed-test` with `{"confirm":true}` starts an asynchronous manual check using the selected provider. GET status includes `speed_provider`, `speed_automatic`, `speed_interval`, `speed_next` (Unix time or null), readiness and setup availability. `speeds` results may include provider, latency, jitter, packet loss and a sanitized failure message.
 
 Example status fields (illustrative):
 

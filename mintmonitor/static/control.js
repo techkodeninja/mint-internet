@@ -39,8 +39,9 @@
     buttons();
   });
   async function json(path,body) {
-    const options = body === undefined ? {cache:"no-store"} : {method:"POST",headers:{"Content-Type":"application/json","X-Mint-Action":"confirmed"},body:JSON.stringify(body),cache:"no-store"};
+    const options = body === undefined ? {cache:"no-store",headers:{"X-Mint-Session":"required"}} : {method:"POST",headers:{"Content-Type":"application/json","X-Mint-Action":"confirmed","X-Mint-Session":"required"},body:JSON.stringify(body),cache:"no-store"};
     const response = await fetch("/api/v1/"+path,options);
+    if (response.status === 401) { location.replace("/login"); throw new Error("Session expired."); }
     const value = await response.json();
     if (!response.ok) throw new Error(value.error || "Request failed");
     return value;
@@ -127,6 +128,7 @@
     try {
       const value=await json("settings",{password,confirm:true});
       text("setup-status",value.message);
+      location.replace("/login");
     } catch(error){text("setup-status",error.message);}
     finally{$("dashboard-password").value="";$("dashboard-confirm").value="";$("save-dashboard-password").disabled=!persistence;}
   });
@@ -178,7 +180,8 @@
       const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
       try {
         const start=performance.now();
-        const response=await fetch(path,{...options,signal:controller.signal,cache:"no-store"});
+        const response=await fetch(path,{...options,headers:{...options.headers,"X-Mint-Session":"required"},signal:controller.signal,cache:"no-store"});
+        if(response.status===401){location.replace("/login");throw new Error("Session expired.");}
         if(!response.ok)throw new Error("Transfer failed ("+response.status+")");
         const size=await read(response);
         if(size!==transferBytes)throw new Error("Unexpected transfer size");
@@ -226,6 +229,13 @@
       text("cell-status","Serving cellular details loaded; these are not neighboring cells.");
     }catch(error){text("cell-status",error.message);}
     finally{cellBusy=false;buttons();}
+  });
+  $("logout-button").addEventListener("click",async()=>{
+    const button=$("logout-button");button.disabled=true;text("logout-status","");
+    try {
+      await json("auth/logout",{});
+      location.replace("/login");
+    } catch(error) {text("logout-status",error.message);button.disabled=false;}
   });
   const themeButton=$("toggle-theme");
   function theme(value){document.documentElement.dataset.theme=value;themeButton.textContent=value==="light"?"Use dark theme":"Use light theme";}
