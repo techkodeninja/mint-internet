@@ -14,7 +14,8 @@
       "speed_port": 5201,
       "speed_interval": 3600,
       "speed_seconds": 5,
-      "speed_bitrate": 100
+      "speed_bitrate": 100,
+      "ddns": null
     }
   ]
 }

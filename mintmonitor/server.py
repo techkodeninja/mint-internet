@@ -1,170 +1,256 @@
-"""Authenticated dashboard, monitoring API and opt-in gateway management."""
+"""Authenticated monitoring, opt-in gateway management and local administration."""
 import base64
 import hmac
 import json
 import logging
+import os
+import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .g4ar import ManagementError, managers_for
+from .credentials import Credentials, password_hash, verify_password
+from .g4ar import ManagementError, managers_for, G4AR, local_gateway
+from .integrations import diagnostics, prometheus
 
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/manage.js": ("manage.js", "text/javascript; charset=utf-8"),
+          "/control.js": ("control.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8")}
+TRANSFER_SIZE = 8 * 1024 * 1024
 
 def authorized(header, settings):
     if header.startswith("Bearer ") and settings.token:
         return hmac.compare_digest(header[7:].encode(), settings.token.encode())
     if header.startswith("Basic "):
-        expected = f"{settings.username}:{settings.password}".encode()
         try:
-            return hmac.compare_digest(base64.b64decode(header[6:], validate=True), expected)
+            raw = base64.b64decode(header[6:], validate=True)
+            if settings.password_hash:
+                username,password = raw.decode().split(":",1)
+                return hmac.compare_digest(username.encode(),settings.username.encode()) and verify_password(password,settings.password_hash)
+            return hmac.compare_digest(raw, f"{settings.username}:{settings.password}".encode())
         except (ValueError, UnicodeError):
             return False
     return False
 
-def handler_factory(settings, storage):
-    connections = {c.id: c for c in settings.connections}
-    managers = managers_for(settings.connections)
-    def status(connection):
-        last = storage.latest("samples", connection.id)
-        return {
-            "id": connection.id, "name": connection.name, "adapter": connection.adapter,
-            "gateway_url": connection.gateway, "ping_target": connection.ping_target,
-            "management_enabled": connection.id in managers,
-            "speed_enabled": bool(connection.speed_host), "interval_seconds": settings.interval,
-            "latest": last, "stale": last is None or time.time() - last["ts"] > max(180, settings.interval * 3),
-            "uptime_24h": storage.uptime(connection.id, time.time() - 86400),
-            "speed": storage.latest("speeds", connection.id),
-        }
+def handler_factory(settings, storage, monitor=None):
+    active = settings
+    store = Credentials(settings.credential_path) if settings.credential_path else None
+    saved = store.read() if store else {}
+    connections = {c.id:c for c in settings.connections}
+    managers = managers_for(settings.connections,saved.get("gateways"))
+    admin_lock = threading.RLock()
+    transfer_lock = threading.Lock()
+    diagnostic_lock = threading.Lock()
+    transfer_payload = None
+
+    def status(c):
+        last = storage.latest("samples",c.id)
+        return {"id":c.id,"name":c.name,"adapter":c.adapter,"gateway_url":c.gateway,"ping_target":c.ping_target,
+                "management_enabled":c.id in managers,"management_available":c.adapter=="tmi" and local_gateway(c.gateway),
+                "ddns_enabled":bool(c.ddns),"ddns_status":(storage.ddns(c.id,json.dumps(c.ddns,sort_keys=True)) if c.ddns else None),
+                "speed_enabled":bool(c.speed_host),"speed_running":bool(monitor and monitor.speed_status(c)),
+                "interval_seconds":settings.interval,"latest":last,
+                "stale":last is None or time.time()-last["ts"]>max(180,settings.interval*3),
+                "uptime_24h":storage.uptime(c.id,time.time()-86400),"speed":storage.latest("speeds",c.id)}
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "MintInternet/0.1"
+        server_version = "MintInternet/0.2"
         sys_version = ""
 
-        def log_message(self, fmt, *args):
-            # Do not log raw request paths, tokens or user-provided content.
+        def log_message(self,fmt,*args):
             logging.getLogger(__name__).debug("HTTP request handled")
 
-        def send(self, code, data, media="application/json", extra=None):
+        def send(self,code,data,media="application/json",extra=None):
             self.send_response(code)
-            self.send_header("Content-Type", media)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; "
-                             "style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-            for key, value in (extra or {}).items():
-                self.send_header(key, value)
+            self.send_header("Content-Type",media)
+            self.send_header("Content-Length",str(len(data)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Referrer-Policy","no-referrer")
+            self.send_header("X-Frame-Options","DENY")
+            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            for key,value in (extra or {}).items(): self.send_header(key,value)
             self.end_headers()
-            self.wfile.write(data)
+            try: self.wfile.write(data)
+            except (BrokenPipeError,ConnectionResetError): pass
 
-        def json(self, code, value, extra=None):
-            self.send(code, json.dumps(value, allow_nan=False).encode(), extra=extra)
+        def json(self,code,value,extra=None):
+            self.send(code,json.dumps(value,allow_nan=False).encode(),extra=extra)
+
+        def auth(self):
+            if authorized(self.headers.get("Authorization",""),active): return True
+            self.json(401,{"error":"Authentication required"},{"WWW-Authenticate":'Basic realm="Mint Internet", charset="UTF-8"'})
+            return False
+
+        def admin(self):
+            header = self.headers.get("Authorization","")
+            if header.startswith("Basic ") and authorized(header,active): return True
+            self.json(403,{"error":"Dashboard administrator authentication required."})
+            return False
+
+        def action(self,media="application/json"):
+            if (self.headers.get("X-Mint-Action")=="confirmed" and
+                self.headers.get("Sec-Fetch-Site","same-origin") in ("same-origin","none") and
+                self.headers.get_content_type()==media):
+                return True
+            self.json(403,{"error":"Same-origin action and X-Mint-Action header required."})
+            return False
+
+        def read_body(self,limit,exact=None):
+            try:
+                length = int(self.headers.get("Content-Length","0"))
+                if not 1<=length<=limit or (exact is not None and length!=exact) or self.headers.get("Transfer-Encoding"):
+                    raise ValueError
+                self.connection.settimeout(15)
+                data = self.rfile.read(length)
+                if len(data)!=length: raise ValueError
+                return data
+            except (ValueError,OSError):
+                self.json(400,{"error":"Invalid request body size or transfer."})
+                return None
+
+        def setup_info(self):
+            return {"setup_required":active.bootstrap,"persistence_enabled":store is not None,
+                    "username":active.username,"browser_test_bytes":TRANSFER_SIZE}
 
         def do_GET(self):
+            nonlocal transfer_payload
             parsed = urlsplit(self.path)
-            if parsed.path == "/healthz":
-                self.json(200, {"status": "ok"})
-                return
-            if not authorized(self.headers.get("Authorization", ""), settings):
-                self.json(401, {"error": "Authentication required"},
-                          {"WWW-Authenticate": 'Basic realm="Mint Internet", charset="UTF-8"'})
-                return
+            if parsed.path=="/healthz":
+                self.json(200,{"status":"ok"}); return
+            if not self.auth(): return
             if parsed.path in ASSETS:
-                file, content_type = ASSETS[parsed.path]
-                self.send(200, (STATIC / file).read_bytes(), content_type)
+                file,content_type=ASSETS[parsed.path]
+                self.send(200,(STATIC/file).read_bytes(),content_type); return
+            if parsed.path=="/metrics":
+                self.send(200,prometheus(settings,storage).encode(),"text/plain; version=0.0.4; charset=utf-8"); return
+            if parsed.path=="/api/v1/settings":
+                if self.admin(): self.json(200,self.setup_info())
                 return
-            if parsed.path == "/api/v1/connections":
-                self.json(200, {"connections": [status(c) for c in settings.connections]})
-                return
-            parts = parsed.path.strip("/").split("/")
-            if len(parts) == 5 and parts[:3] == ["api", "v1", "connections"] and parts[3] in connections:
-                cid, resource = parts[3:]
-                if resource in ("wifi", "clients"):
-                    self.management(cid, resource)
-                    return
-                if resource == "status":
-                    self.json(200, status(connections[cid]))
-                    return
-                query = parse_qs(parsed.query)
+            if parsed.path=="/api/v1/browser-speed/download":
+                if not self.admin(): return
+                if self.headers.get("X-Mint-Action")!="confirmed" or self.headers.get("Sec-Fetch-Site","same-origin") not in ("same-origin","none"):
+                    self.json(403,{"error":"Same-origin test required."}); return
+                if not transfer_lock.acquire(blocking=False):
+                    self.json(409,{"error":"Another browser test transfer is running."}); return
                 try:
-                    hours = int(query.get("hours", ["24"])[0])
-                    limit = int(query.get("limit", ["1000"])[0])
-                    if not 1 <= hours <= 8760 or not 1 <= limit <= 10000:
-                        raise ValueError
-                except (ValueError, TypeError):
-                    self.json(400, {"error": "hours must be 1–8760; limit must be 1–10000"})
-                    return
-                if resource in ("history", "speeds"):
-                    table = "samples" if resource == "history" else "speeds"
-                    self.json(200, {"items": storage.series(table, cid, time.time() - hours * 3600, limit)})
-                    return
-                if resource == "events":
-                    self.json(200, {"items": storage.events(cid, min(limit, 1000))})
-                    return
-            self.json(404, {"error": "Not found"})
+                    if transfer_payload is None: transfer_payload=os.urandom(TRANSFER_SIZE)
+                    self.connection.settimeout(20)
+                    self.send(200,transfer_payload,"application/octet-stream")
+                finally: transfer_lock.release()
+                return
+            if parsed.path=="/api/v1/connections":
+                self.json(200,{"connections":[status(c) for c in settings.connections]}); return
+            parts=parsed.path.strip("/").split("/")
+            if len(parts)==5 and parts[:3]==["api","v1","connections"] and parts[3] in connections:
+                cid,resource=parts[3:]
+                if resource in ("wifi","clients","cell"):
+                    self.management(cid,resource); return
+                if resource=="status":
+                    self.json(200,status(connections[cid])); return
+                query=parse_qs(parsed.query)
+                try:
+                    hours=int(query.get("hours",["24"])[0]); limit=int(query.get("limit",["1000"])[0])
+                    if not 1<=hours<=8760 or not 1<=limit<=10000: raise ValueError
+                except (ValueError,TypeError):
+                    self.json(400,{"error":"hours must be 1–8760; limit must be 1–10000"});return
+                if resource in ("history","speeds"):
+                    self.json(200,{"items":storage.series("samples" if resource=="history" else "speeds",cid,time.time()-hours*3600,limit)});return
+                if resource=="events":
+                    self.json(200,{"items":storage.events(cid,min(limit,1000))});return
+            self.json(404,{"error":"Not found"})
 
-        def management(self, cid, resource, body=None):
-            # Existing bearer tokens retain monitoring-only privileges.
-            if not self.headers.get("Authorization", "").startswith("Basic ") or not authorized(self.headers.get("Authorization", ""), settings):
-                self.json(403, {"error": "Gateway management requires dashboard administrator authentication."})
-                return
-            manager = managers.get(cid)
+        def management(self,cid,resource,body=None):
+            if not self.admin(): return
+            manager=managers.get(cid)
             if manager is None:
-                self.json(403, {"error": "Gateway management is not configured for this connection."})
-                return
+                self.json(403,{"error":"Gateway management is not configured for this connection."});return
             try:
-                if resource == "wifi":
-                    result = manager.wifi() if body is None else manager.update(body)
-                elif resource == "clients" and body is None:
-                    result = manager.clients()
-                elif resource == "reboot" and body is not None:
-                    result = manager.reboot(body)
+                if resource=="wifi": result=manager.wifi() if body is None else manager.update(body)
+                elif resource=="clients" and body is None: result=manager.clients()
+                elif resource=="cell" and body is None: result=manager.cell()
+                elif resource=="reboot" and body is not None: result=manager.reboot(body)
                 else:
-                    self.json(405, {"error": "Unsupported management operation."})
-                    return
-                self.json(200, result)
-            except ManagementError as error:
-                self.json(error.status, {"error": str(error)})
+                    self.json(405,{"error":"Unsupported management operation."});return
+                self.json(200,result)
+            except ManagementError as error: self.json(error.status,{"error":str(error)})
 
         def do_POST(self):
-            parts = urlsplit(self.path).path.strip("/").split("/")
-            if len(parts) != 5 or parts[:3] != ["api", "v1", "connections"] or parts[3] not in managers or parts[4] not in ("wifi", "reboot"):
-                self.json(405, {"error": "Management operation not enabled."}, {"Allow": "GET"})
+            nonlocal active,managers
+            path=urlsplit(self.path).path
+            parts=path.strip("/").split("/")
+            connection_route=len(parts)==5 and parts[:3]==["api","v1","connections"] and parts[3] in connections
+            resource=parts[4] if connection_route else None
+            if (path not in ("/api/v1/settings","/api/v1/browser-speed/upload")
+                and (not connection_route or resource not in ("wifi","reboot","credentials","speed-test","diagnostics") or
+                     (resource in ("wifi","reboot") and parts[3] not in managers))):
+                self.json(405,{"error":"Operation not enabled."},{"Allow":"GET"});return
+            if not self.admin(): return
+            if path=="/api/v1/browser-speed/upload":
+                if not self.action("application/octet-stream"):return
+                if not transfer_lock.acquire(blocking=False):
+                    self.json(409,{"error":"Another browser test transfer is running."});return
+                try:
+                    data=self.read_body(TRANSFER_SIZE,TRANSFER_SIZE)
+                    if data is not None:self.json(200,{"bytes":len(data)})
+                finally:transfer_lock.release()
                 return
-            if not self.headers.get("Authorization", "").startswith("Basic ") or not authorized(self.headers.get("Authorization", ""), settings):
-                self.json(403, {"error": "Gateway management requires dashboard administrator authentication."})
-                return
-            # A non-simple custom header with no CORS and JSON prevents browser CSRF;
-            # same-origin fetch metadata is also checked when present.
-            if (self.headers.get("X-Mint-Action") != "confirmed" or
-                self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none") or
-                self.headers.get_content_type() != "application/json"):
-                self.json(403, {"error": "Management requests require same-origin JSON and X-Mint-Action."})
-                return
+            if not self.action():return
+            raw=self.read_body(16384)
+            if raw is None:return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 1 <= length <= 16384 or self.headers.get("Transfer-Encoding"):
-                    raise ValueError
-                self.connection.settimeout(10)
-                body = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError
-            except (ValueError, UnicodeError, OSError):
-                self.json(400, {"error": "Invalid management request body."})
-                return
-            self.management(parts[3], parts[4], body)
+                body=json.loads(raw)
+                if not isinstance(body,dict):raise ValueError
+            except (ValueError,UnicodeError):
+                self.json(400,{"error":"Invalid JSON request."});return
+            try:
+                if path=="/api/v1/settings":
+                    if not store:raise ManagementError("Persistent settings unavailable.",409)
+                    if set(body)!={"password","confirm"} or body["confirm"] is not True:raise ManagementError("Confirmation required.",400)
+                    try: hashed=password_hash(body["password"])
+                    except ValueError as e:raise ManagementError(str(e),400) from None
+                    with admin_lock:
+                        store.update(lambda data:data.update({"dashboard_hash":hashed}))
+                        active=replace(active,password="",password_hash=hashed,bootstrap=False)
+                    self.json(200,{"status":"saved","message":"Password saved. Sign in using the new password."});return
+                cid=parts[3]; c=connections[cid]
+                if resource=="credentials":
+                    if not store or c.adapter!="tmi" or not local_gateway(c.gateway):raise ManagementError("Local TMI gateway and persistent storage required.",409)
+                    if set(body)!={"password","confirm"} or body["confirm"] is not True or not isinstance(body["password"],str) or len(body["password"])>256:
+                        raise ManagementError("Invalid gateway password or confirmation.",400)
+                    password=body["password"]
+                    with admin_lock:
+                        existing=managers.get(cid) or next((m for m in managers.values() if m.connection.gateway==c.gateway),None)
+                        lock=existing.lock if existing else threading.RLock()
+                        with lock:
+                            candidate=G4AR(c,password,lock) if password else None
+                            if candidate: candidate.wifi() # Verify login and expected AP shape before storing.
+                            store.update(lambda data:data.setdefault("gateways",{}).update({cid:{"gateway":c.gateway,"password":password}}))
+                            if candidate: managers[cid]=candidate
+                            else: managers.pop(cid,None)
+                    self.json(200,{"status":"saved","management_enabled":bool(password)});return
+                if resource=="speed-test":
+                    if body!={"confirm":True} or body["confirm"] is not True:raise ManagementError("Confirmation required.",400)
+                    state=monitor.start_speed(c,manual=True) if monitor else "disabled"
+                    if state!="started":raise ManagementError({"disabled":"Configure an iperf3 speed_host first.","busy":"A throughput test is already running.","cooldown":"Wait 30 seconds after the last test."}.get(state,"Test unavailable."),409)
+                    self.json(202,{"status":"started"});return
+                if resource=="diagnostics":
+                    if not diagnostic_lock.acquire(blocking=False):raise ManagementError("Diagnostics already running.",409)
+                    try:self.json(200,diagnostics(c))
+                    finally:diagnostic_lock.release()
+                    return
+                self.management(cid,resource,body)
+            except ManagementError as error:self.json(error.status,{"error":str(error)})
+            except (OSError,ValueError):self.json(500,{"error":"Could not save settings or complete the local operation."})
 
     return Handler
 
-def serve(settings, storage):
-    with ThreadingHTTPServer((settings.bind, settings.port), handler_factory(settings, storage)) as http:
-        logging.info("Mint Internet listening on %s:%s", settings.bind, settings.port)
+def serve(settings,storage,monitor=None):
+    with ThreadingHTTPServer((settings.bind,settings.port),handler_factory(settings,storage,monitor)) as http:
+        logging.info("Mint Internet listening on %s:%s",settings.bind,settings.port)
         http.serve_forever()

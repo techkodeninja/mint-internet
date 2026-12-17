@@ -21,22 +21,31 @@ def curl(url, source=None, timeout=8, max_bytes=65536):
         args += ["--interface", source]
     return run(args + ["--", url], timeout + 2)
 
-def ping(connection):
+def ping_details(connection):
     args = ["ping", "-4", "-n", "-c", "3", "-W", "2", "-w", "7"]
     if connection.interface:
         args += ["-I", connection.interface]
-    output = run(args + ["--", connection.ping_target], 9)
-    if not output:
-        return None
-    match = re.search(r"= [\d.]+/([\d.]+)/[\d.]+/[\d.]+", output)
-    return float(match.group(1)) if match else None
+    result = {"latency_ms":None,"packet_loss_percent":None,"rtt_variation_ms":None}
+    try:
+        proc = subprocess.run(args + ["--",connection.ping_target], capture_output=True,text=True,
+                              errors="replace",timeout=9,env={**os.environ,"LC_ALL":"C"})
+        if proc.returncode not in (0,1):return result
+    except (OSError,subprocess.TimeoutExpired):return result
+    loss = re.search(r"([\d.]+)% packet loss",proc.stdout)
+    rtt = re.search(r"= [\d.]+/([\d.]+)/[\d.]+/([\d.]+)",proc.stdout)
+    if loss:result["packet_loss_percent"]=float(loss.group(1))
+    if rtt:result.update(latency_ms=float(rtt.group(1)),rtt_variation_ms=float(rtt.group(2)))
+    return result
+
+def ping(connection):
+    return ping_details(connection)["latency_ms"]
 
 def public_ip(connection):
     output = curl(connection.ip_url, connection.interface, max_bytes=128)
     if output:
         try:
             ip = ipaddress.ip_address(output.strip())
-            return str(ip) if ip.is_global else None
+            return str(ip) if ip.version == 4 and ip.is_global else None
         except ValueError:
             pass
     return None
@@ -114,8 +123,9 @@ def speed_test(connection):
     return results
 
 def sample(connection):
-    latency = ping(connection)
+    details = ping_details(connection)
+    latency = details["latency_ms"]
     ip = public_ip(connection)
     gateway = ADAPTERS[connection.adapter].read(connection)
-    return {"online": latency is not None or ip is not None, "latency_ms": latency,
+    return {"online": latency is not None or ip is not None, **details,
             "public_ip": ip, "gateway": gateway}

@@ -3,6 +3,10 @@ import ipaddress
 import json
 import os
 import re
+import secrets
+import sys
+from .credentials import Credentials, load_dotenv
+from .ddns import parse_ddns
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -47,6 +51,7 @@ class Connection:
     speed_interval: int
     speed_seconds: int
     speed_bitrate: int
+    ddns: dict | None = None
 
     @classmethod
     def parse(cls, data):
@@ -76,7 +81,8 @@ class Connection:
                    integer(data.get("speed_port", 5201), "speed_port", 1, 65535),
                    integer(data.get("speed_interval", 3600), "speed_interval", 300, 86400),
                    integer(data.get("speed_seconds", 5), "speed_seconds", 1, 15),
-                   integer(data.get("speed_bitrate", 100), "speed_bitrate Mbps", 1, 2000))
+                   integer(data.get("speed_bitrate", 100), "speed_bitrate Mbps", 1, 2000),
+                   parse_ddns(data.get("ddns")))
 
 @dataclass(frozen=True)
 class Settings:
@@ -93,10 +99,14 @@ class Settings:
     discord: str | None
     telegram_token: str
     telegram_chat: str
+    credential_path: str | None = None
+    password_hash: str | None = None
+    bootstrap: bool = False
 
     @classmethod
     def load(cls):
-        path = os.environ.get("MINT_CONFIG")
+        load_dotenv()
+        path = os.environ.get("MINT_CONFIG") or ("config.json" if Path("config.json").is_file() else None)
         raw = json.loads(Path(path).read_text()) if path else {"connections": [{"id": "home", "name": "Home internet"}]}
         entries = raw.get("connections", [])
         if not isinstance(entries, list) or not 1 <= len(entries) <= 16:
@@ -104,9 +114,20 @@ class Settings:
         connections = tuple(Connection.parse(entry) for entry in entries)
         if len({c.id for c in connections}) != len(connections):
             raise ValueError("connection ids must be unique")
+        db = os.environ.get("MINT_DB", "data/monitor.sqlite3")
+        credential_path = os.environ.get("MINT_CREDENTIAL_FILE", str(Path(db).parent / "credentials.json"))
+        saved = Credentials(credential_path).read()
+        saved_hash = saved.get("dashboard_hash")
+        if saved_hash is not None and (not isinstance(saved_hash,str) or not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{64}",saved_hash)):
+            raise ValueError("Invalid dashboard password hash in credential file")
         password = os.environ.get("MINT_PASSWORD", "")
-        if len(password) < 12:
-            raise ValueError("set MINT_PASSWORD to a strong password of at least 12 characters")
+        bootstrap = False
+        if not saved_hash and len(password) < 12:
+            if not password and sys.stdin.isatty() and os.environ.get("MINT_BIND", "127.0.0.1") == "127.0.0.1":
+                password = secrets.token_urlsafe(24)
+                bootstrap = True
+            else:
+                raise ValueError("set MINT_PASSWORD to a strong password of at least 12 characters, or launch interactively on localhost for first-run setup")
         token = os.environ.get("MINT_API_TOKEN", "")
         if token and len(token) < 24:
             raise ValueError("MINT_API_TOKEN must be at least 24 characters")
@@ -115,11 +136,12 @@ class Settings:
             raise ValueError("invalid username")
         webhook = os.environ.get("MINT_WEBHOOK_URL")
         discord = os.environ.get("MINT_DISCORD_WEBHOOK")
-        return cls(connections, os.environ.get("MINT_DB", "data/monitor.sqlite3"),
+        return cls(connections, db,
                    integer(raw.get("interval", 60), "interval", 15, 3600),
                    integer(raw.get("retention_days", 30), "retention_days", 1, 365),
                    os.environ.get("MINT_BIND", "127.0.0.1"),
                    integer(os.environ.get("MINT_PORT", "8080"), "port", 1, 65535),
                    username, password, token, url(webhook, "webhook") if webhook else None,
                    url(discord, "discord webhook") if discord else None,
-                   os.environ.get("MINT_TELEGRAM_TOKEN", ""), os.environ.get("MINT_TELEGRAM_CHAT", ""))
+                   os.environ.get("MINT_TELEGRAM_TOKEN", ""), os.environ.get("MINT_TELEGRAM_CHAT", ""),
+                   credential_path, saved_hash, bootstrap)

@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import http.client
 import ipaddress
+import math
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 AP_GET = "/TMI/v1/network/configuration/v2?get=ap"
 AP_SET = "/TMI/v1/network/configuration/v2?set=ap"
 CLIENTS = "/TMI/v1/network/telemetry?get=clients"
+CELL = "/TMI/v1/network/telemetry?get=cell"
 REBOOT = "/TMI/v1/gateway/reset?set=reboot"
 LOGIN = "/TMI/v1/auth/login"
 BANDS = ("2.4ghz", "5.0ghz")
@@ -272,6 +274,28 @@ class G4AR:
                                  "connected":client.get("connected") is True})
         return {"clients":rows}
 
+    def cell(self):
+        with self.lock:
+            payload = self.authenticated(CELL)
+        if not isinstance(payload,dict):
+            raise ManagementError("Unsupported serving-cell response.")
+        data = payload.get("cell", payload)
+        if isinstance(data,dict) and isinstance(data.get("cell"),dict):
+            data = data["cell"]
+        if not isinstance(data,dict):
+            raise ManagementError("Unsupported serving-cell response.")
+        result = {}
+        allowed = ("cid","eNBID","gNBID","pci","tac","arfcn","earfcn","nrarfcn","rsrp","rsrq","sinr","rssi","bars","band","bands")
+        for key in ("4g","5g","lte","nr"):
+            row = data.get(key)
+            if isinstance(row,dict):
+                result[key] = {field:row[field] for field in allowed if field in row and (
+                    (isinstance(row[field],str) and len(row[field])<=100 or isinstance(row[field],(int,float)) and not isinstance(row[field],bool) and math.isfinite(row[field])) or
+                    field=="bands" and isinstance(row[field],list) and len(row[field])<=16 and all(isinstance(x,str) and len(x)<=20 for x in row[field]))}
+        if not result:
+            raise ManagementError("Firmware returned no recognized serving-cell details.")
+        return {"cells":result}
+
     def reboot(self, body):
         if body != {"confirm":True,"action":"reboot"} or body.get("confirm") is not True:
             raise ManagementError("Explicit reboot confirmation is required.",400)
@@ -284,12 +308,17 @@ class G4AR:
                 return {"status":"unverified", "message":"Reboot request may have been accepted. Check gateway availability."}
         return {"status":"accepted", "message":"Gateway accepted reboot request. Connectivity may be interrupted."}
 
-def managers_for(connections):
+def managers_for(connections, saved=None):
     candidates = [c for c in connections if c.adapter == "tmi"]
     locks = {}
     result = {}
     for c in candidates:
-        password = gateway_password(c,len(candidates)==1)
+        entry = (saved or {}).get(c.id)
+        if isinstance(entry,dict):
+            # Never transmit a stored password to a changed gateway origin.
+            password = entry.get("password") if entry.get("gateway")==c.gateway else None
+        else:
+            password = gateway_password(c,len(candidates)==1)
         if password and local_gateway(c.gateway):
             lock = locks.setdefault(c.gateway,threading.RLock())
             result[c.id] = G4AR(c,password,lock)

@@ -5,3 +5,6 @@ data/
 tests/
 **/__pycache__
 .github/
+
+credentials.json
+.credentials-*

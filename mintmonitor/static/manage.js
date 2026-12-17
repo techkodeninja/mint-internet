@@ -17,7 +17,7 @@
     if (state.id === c.id && state.enabled === c.management_enabled) return;
     state.id = c.id; state.enabled = c.management_enabled; clear();
     status(state.enabled ? "Load the current gateway configuration to make changes." :
-      "Management not enabled. Set MINT_GATEWAY_PASSWORD (gateway admin password) and restart the monitor.");
+      "Management not enabled. Enter your gateway admin password under Settings to connect and save.");
     controls();
   });
   async function request(id, resource, body) {
