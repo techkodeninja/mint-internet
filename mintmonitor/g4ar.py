@@ -24,6 +24,8 @@ CELL = "/TMI/v1/network/telemetry?get=cell"
 REBOOT = "/TMI/v1/gateway/reset?set=reboot"
 LOGIN = "/TMI/v1/auth/login"
 BANDS = ("2.4ghz", "5.0ghz")
+POWER_OPTIONS = (50, 100)  # Community-reported presets.
+POWER_MIN, POWER_MAX = 10, 100
 BAND_FIELDS = {"2.4ghz": "2.4ghzSsid", "5.0ghz": "5.0ghzSsid"}
 LOCAL_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"))
@@ -67,16 +69,27 @@ def valid_text(value, label, maximum):
     if length > maximum:
         raise ManagementError(f"{label} must be at most {maximum} UTF-8 bytes.", 400)
 
+def radio_power(ap, band):
+    """Recognize the community-documented percentage-string field only."""
+    radio = ap.get(band)
+    value = radio.get("transmissionPower") if isinstance(radio, dict) else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}%", value):
+        return value
+    return None
+
 def plan_changes(ap, request):
     """Apply only explicit allowlisted changes to a complete fresh AP object."""
     validate_ap(ap)
-    if not isinstance(request, dict) or not set(request) <= {"revision", "confirm", "ssids", "radios"}:
+    if not isinstance(request, dict) or not set(request) <= {"revision", "confirm", "ssids", "radios", "powers"}:
         raise ManagementError("Invalid Wi-Fi update.", 400)
     if request.get("confirm") is not True:
         raise ManagementError("Explicit confirmation is required.", 400)
     ssids, radios = request.get("ssids", []), request.get("radios", {})
     if not isinstance(ssids, list) or not isinstance(radios, dict) or not set(radios) <= set(BANDS):
         raise ManagementError("Invalid SSID or radio changes.", 400)
+    powers = request.get("powers", {})
+    if not isinstance(powers, dict) or not set(powers) <= set(BANDS):
+        raise ManagementError("Invalid radio transmit power changes.", 400)
     updated = copy.deepcopy(ap)
     checks = []
     seen = set()
@@ -124,6 +137,16 @@ def plan_changes(ap, request):
         if old["isRadioEnabled"] != value:
             updated[band]["isRadioEnabled"] = value
             checks.append(("radio", band, "isRadioEnabled", value))
+    for band, value in powers.items():
+        if type(value) is not int or not POWER_MIN <= value <= POWER_MAX:
+            raise ManagementError("Wi-Fi transmit power must be an integer from 10 to 100 percent.", 400)
+        old = radio_power(ap, band)
+        if old is None:
+            raise ManagementError("This firmware does not expose a recognized transmit power setting.", 400)
+        target = f"{value}%"
+        if old != target:
+            updated[band]["transmissionPower"] = target
+            checks.append(("radio", band, "transmissionPower", target))
     return updated, checks
 
 def matches(ap, checks):
@@ -219,7 +242,10 @@ class G4AR:
                          "guest":item.get("guest") is True})
         radios = {band: ap[band]["isRadioEnabled"] for band in BANDS
                   if isinstance(ap.get(band),dict) and type(ap[band].get("isRadioEnabled")) is bool}
-        return {"revision":self.revision(ap), "ssids":rows, "radios":radios}
+        powers = {band: value for band in BANDS if (value := radio_power(ap, band)) is not None}
+        return {"revision":self.revision(ap), "ssids":rows, "radios":radios,
+                "powers":powers, "power_options":list(POWER_OPTIONS),
+                "power_range":{"min":POWER_MIN,"max":POWER_MAX}}
 
     def wifi(self):
         with self.lock:

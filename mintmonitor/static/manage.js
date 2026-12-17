@@ -1,14 +1,14 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
-  const state = {id:null, enabled:false, wifi:null, busy:false, rows:[], radios:[]};
+  const state = {id:null, enabled:false, wifi:null, busy:false, rows:[], radios:[], powers:[]};
   const status = message => { $("manage-status").textContent = message; };
   function controls() {
     for (const name of ["load-wifi","load-clients","reboot-gateway"]) $(name).disabled = !state.enabled || state.busy;
     $("save-wifi").disabled = !state.enabled || state.busy || !state.wifi;
   }
   function clear() {
-    state.wifi = null; state.rows = []; state.radios = [];
+    state.wifi = null; state.rows = []; state.radios = []; state.powers = [];
     $("ssid-rows").replaceChildren(); $("radio-settings").replaceChildren();
     $("manage-controls").hidden = true; $("client-list").replaceChildren(); $("client-results").hidden = true;
   }
@@ -39,7 +39,7 @@
     return {input, wrapper:field(label,input)};
   }
   function render(wifi) {
-    state.wifi = wifi; state.rows = []; state.radios = [];
+    state.wifi = wifi; state.rows = []; state.radios = []; state.powers = [];
     const rows = $("ssid-rows"); rows.replaceChildren();
     for (const original of wifi.ssids) {
       const box = document.createElement("fieldset"), legend = document.createElement("legend");
@@ -60,9 +60,44 @@
       state.rows.push({original, name, password, broadcast:broadcast.input, bands});
     }
     const radioContainer = $("radio-settings"); radioContainer.replaceChildren();
-    for (const [band, value] of Object.entries(wifi.radios)) {
-      const c = check("Enable " + (band === "2.4ghz" ? "2.4 GHz" : "5 GHz") + " radio", value);
-      radioContainer.append(c.wrapper); state.radios.push({band,value,input:c.input});
+    for (const [band, label] of [["2.4ghz","2.4 GHz"],["5.0ghz","5 GHz"]]) {
+      const box = document.createElement("fieldset"), legend = document.createElement("legend");
+      legend.textContent = label + " radio"; box.append(legend);
+      const enabled = wifi.radios[band];
+      const c = check("Enable radio", enabled === true);
+      c.input.disabled = typeof enabled !== "boolean";
+      box.append(c.wrapper);
+      if (!c.input.disabled) state.radios.push({band,value:enabled,input:c.input});
+      const value = wifi.powers?.[band];
+      const input = document.createElement("input");
+      input.type = "number"; input.step = "1";
+      const range = wifi.power_range;
+      const hint = document.createElement("small");
+      if (value === undefined || !range) {
+        input.disabled = true; input.placeholder = "Unavailable";
+        hint.textContent = "Transmit power not exposed by firmware.";
+      } else {
+        input.min = range.min; input.max = range.max;
+        const current = Number.parseInt(value,10);
+        if (current >= range.min && current <= range.max) input.value = current;
+        else input.placeholder = "Keep current";
+        hint.textContent = "Current: " + value + ". Custom values are experimental.";
+        state.powers.push({band,value:current,input});
+      }
+      const power = field("Transmit power (%)",input);
+      power.className = "power-setting";
+      box.append(power,hint);
+      if (!input.disabled) {
+        const presets = document.createElement("div"); presets.className = "power-presets";
+        for (const value of wifi.power_options || []) {
+          const preset = document.createElement("button");
+          preset.type = "button"; preset.textContent = value + "%";
+          preset.addEventListener("click", () => { input.value = value; });
+          presets.append(preset);
+        }
+        box.append(presets);
+      }
+      radioContainer.append(box);
     }
     $("manage-controls").hidden = false; controls();
   }
@@ -96,9 +131,18 @@
     }
     const radios = {};
     for (const r of state.radios) if (r.input.checked !== r.value) radios[r.band] = r.input.checked;
-    if (!ssids.length && !Object.keys(radios).length) { status("No Wi-Fi settings changed."); return; }
-    if (!window.confirm("Apply these Wi-Fi changes to your gateway? Wireless devices may disconnect. Use Ethernet to keep access.")) return;
-    const payload = {revision:state.wifi.revision, confirm:true, ssids, radios};
+    const powers = {};
+    for (const p of state.powers) {
+      if (p.input.value !== "" && Number(p.input.value) !== p.value) {
+        if (!p.input.checkValidity()) { p.input.reportValidity(); return; }
+        powers[p.band] = Number(p.input.value);
+      }
+    }
+    if (!ssids.length && !Object.keys(radios).length && !Object.keys(powers).length) { status("No Wi-Fi settings changed."); return; }
+    const customPower = Object.values(powers).some(value => !(state.wifi.power_options || []).includes(value));
+    if (!window.confirm("Apply these Wi-Fi changes to your gateway? Wireless devices may disconnect. Use Ethernet to keep access." +
+      (customPower ? " Custom transmit power is experimental; your gateway may reject or ignore it." : ""))) return;
+    const payload = {revision:state.wifi.revision, confirm:true, ssids, radios, powers};
     work(async id => {
       status("Sending settings and verifying gateway readback…");
       try {
