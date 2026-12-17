@@ -142,6 +142,24 @@ class ControlApiTests(unittest.TestCase):
         metrics=self.req("/metrics",auth="Bearer monitoring-token-12345678")[1]
         self.assertIn(b'mint_signal_rsrp{connection="mint",radio="5g"} -92',metrics)
         self.assertIn(b'mint_download_mbps{connection="mint"} 25',metrics)
+    def test_speed_setup_admin_and_persistence(self):
+        base="/api/v1/connections/mint"
+        body={"provider":"ookla","automatic":True,"interval":21600,"accept_ookla":True,"confirm":True}
+        with patch.object(self.monitor.ookla,"install") as install,patch.object(self.monitor.ookla,"ready",return_value=True):
+            for auth,action in (("Bearer monitoring-token-12345678",True),(None,False)):
+                with self.assertRaises(HTTPError) as error:
+                    self.req(base+"/speed-settings",body,auth=auth,action=action)
+                self.assertEqual(error.exception.code,403)
+            with self.assertRaises(HTTPError) as error:
+                self.req(base+"/speed-settings",{**body,"accept_ookla":False})
+            self.assertEqual(error.exception.code,400)
+            install.assert_not_called()
+            status,data=self.req(base+"/speed-settings",body)
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(data)["speed_provider"],"ookla")
+            self.assertEqual(self.store.speed_settings("mint")["interval"],21600)
+            self.assertTrue(json.loads(self.req(base+"/status")[1])["speed_enabled"])
+            install.assert_called_once()
     def test_browser_transfer(self):
         status,data=self.req("/api/v1/browser-speed/download")
         self.assertEqual(status,200);self.assertEqual(len(data),TRANSFER_SIZE)

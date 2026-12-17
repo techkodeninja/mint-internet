@@ -30,8 +30,8 @@
     <section class="stats" aria-label="Current network metrics">
       <article><span>Latency</span><strong id="latency">—</strong><small id="ping-details">ICMP average</small></article>
       <article><span>24h availability</span><strong id="uptime">—</strong><small id="sample-count">Sample-based</small></article>
-      <article><span>Download</span><strong id="download">—</strong><small class="speed-note">iperf3 throughput</small></article>
-      <article><span>Upload</span><strong id="upload">—</strong><small class="speed-note">iperf3 throughput</small></article>
+      <article><span>Download</span><strong id="download">—</strong><small class="speed-note">Internet throughput</small></article>
+      <article><span>Upload</span><strong id="upload">—</strong><small class="speed-note">Internet throughput</small></article>
     </section>
     <section id="radio" class="section">
       <div class="section-title"><div><h2>Cellular signal</h2><p id="gateway-note">Read-only gateway telemetry</p></div></div>
@@ -45,7 +45,7 @@
       <article class="panel speed-tools">
         <h3>Run a speed test</h3>
         <div class="speed-options">
-          <div><strong>Server to iperf3 target</strong><p>Measures the monitor's configured internet route and external endpoint.</p><button id="run-server-speed" type="button" disabled>Run server test</button><p id="server-speed-status" role="status"></p></div>
+          <div><strong id="server-speed-provider">Internet speed test</strong><p>Measures the monitor’s internet route. <a href="#settings">Configure automatic tests</a>.</p><button id="run-server-speed" type="button" disabled>Run server test</button><p id="server-speed-status" role="status"></p><p id="server-speed-schedule" class="muted"></p></div>
           <div><strong>Browser to this monitor</strong><p>Measures this device's path to the dashboard, which may be your LAN rather than the internet. Transfers 8 MiB per direction.</p><button id="run-browser-speed" type="button">Run browser test</button><p id="browser-speed-status" role="status"></p></div>
         </div>
       </article>
@@ -103,6 +103,21 @@
           <label>Gateway admin password <input id="gateway-password" type="password" maxlength="256" autocomplete="new-password" required></label>
           <div class="manage-actions"><button id="save-gateway-password" type="submit" disabled>Connect and save</button><button id="disable-management" type="button" disabled>Disable management</button></div>
           <p id="gateway-credential-status" role="status" class="muted"></p>
+        </form>
+        <hr>
+        <h3>Internet speed test</h3>
+        <p id="speed-setup-note" class="muted">Select a connection above.</p>
+        <form id="speed-settings-form" class="settings-form">
+          <label>Provider <select id="speed-provider" disabled><option value="off">Disabled</option><option value="ookla">Ookla Speedtest</option><option value="iperf3">iperf3 (advanced)</option></select></label>
+          <div id="speed-ookla-consent" hidden>
+            <p>Mint Internet can download the official CLI into its own data directory, without administrator privileges. Ookla tests can use substantial bandwidth and share connection information with Ookla. The CLI is for permitted personal, non-commercial use.</p>
+            <p><a href="https://www.speedtest.net/about/eula" target="_blank" rel="noopener noreferrer">License</a> · <a href="https://www.speedtest.net/about/terms" target="_blank" rel="noopener noreferrer">Terms</a> · <a href="https://www.speedtest.net/about/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a></p>
+            <label class="speed-checkbox"><input type="checkbox" id="speed-accept"> I have read and accept these terms and authorize installation and testing on this personal computer.</label>
+          </div>
+          <label class="speed-checkbox"><input id="speed-auto" type="checkbox"> Run automatically when online</label>
+          <label>Test interval <select id="speed-interval"></select></label>
+          <button id="save-speed-settings" type="submit" disabled>Save speed test settings</button>
+          <p id="speed-setup-status" role="status"></p>
         </form>
         <hr>
         <h3>Display</h3><button id="toggle-theme" type="button">Switch theme</button>

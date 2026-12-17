@@ -3,10 +3,12 @@ import json
 import logging
 import threading
 import time
+from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 from .probes import sample, speed_test
 from .ddns import synchronize
+from .ookla import Ookla, OoklaError
 
 LOG = logging.getLogger(__name__)
 
@@ -55,6 +57,11 @@ class Monitor:
         self.speed_state_lock = threading.Lock()
         self.speed_running = None
         self.threads = []
+        self.ookla = Ookla(Path(settings.db).parent)
+        self.speed_setup_lock = threading.Lock()
+        # Detect an existing CLI at startup only if previously configured.
+        if any(self.speed_config(c)["provider"] == "ookla" for c in settings.connections):
+            self.ookla.detect()
 
     def start(self):
         for connection in self.settings.connections:
@@ -73,26 +80,92 @@ class Monitor:
                 LOG.exception("Retention cleanup failed")
             self.stop.wait(3600)
 
+    def speed_config(self, connection):
+        return self.storage.speed_settings(connection.id) or {
+            "provider":"iperf3" if connection.speed_host else "off",
+            "automatic":bool(connection.speed_host),
+            "interval":connection.speed_interval,
+            "ookla_accepted":False,
+        }
+
     def speed_status(self, connection):
         with self.speed_state_lock:
             return self.speed_running == connection.id
 
+    def speed_info(self, connection):
+        config = self.speed_config(connection)
+        provider = config["provider"]
+        enabled = ((provider == "iperf3" and bool(connection.speed_host)) or
+                   (provider == "ookla" and config["ookla_accepted"] and self.ookla.ready()))
+        latest = self.storage.latest("speeds", connection.id)
+        running = self.speed_status(connection)
+        next_due = None
+        if enabled and config["automatic"] and not running:
+            next_due = latest["ts"] + config["interval"] if latest else time.time()
+        return {"speed_enabled":enabled,"speed_running":running,
+                "speed_provider":provider,"speed_automatic":config["automatic"],
+                "speed_interval":config["interval"],"speed_next":next_due,
+                "speed_iperf_available":bool(connection.speed_host),
+                "speed_ookla_available":self.ookla.available(),
+                "speed_ookla_ready":self.ookla.ready(),
+                "speed_ookla_accepted":config["ookla_accepted"]}
+
+    def configure_speed(self, connection, body):
+        if (set(body) != {"provider","automatic","interval","accept_ookla","confirm"}
+                or body["confirm"] is not True or type(body["automatic"]) is not bool
+                or type(body["accept_ookla"]) is not bool or type(body["interval"]) is not int
+                or body["provider"] not in ("off","iperf3","ookla")):
+            raise ValueError("Invalid speed test settings.")
+        provider, interval = body["provider"], body["interval"]
+        minimum = 3600 if provider == "ookla" else 300
+        if not minimum <= interval <= 86400:
+            raise ValueError(f"Interval must be {minimum}–86400 seconds.")
+        if provider == "iperf3" and not connection.speed_host:
+            raise ValueError("Configure an authorized iperf3 speed_host in config.json first.")
+        if provider == "ookla" and not body["accept_ookla"]:
+            raise ValueError("Review and accept Ookla's terms and privacy notice before enabling.")
+        if not self.speed_setup_lock.acquire(blocking=False):
+            raise OoklaError("Another speed test setup is in progress. Try again shortly.")
+        try:
+            if provider == "ookla":
+                self.ookla.install()
+            with self.speed_state_lock:
+                if self.speed_running == connection.id:
+                    raise OoklaError("Wait for the current speed test to finish before changing settings.")
+                self.storage.save_speed_settings(connection.id,{
+                    "provider":provider, "automatic":body["automatic"] and provider != "off",
+                    "interval":interval, "ookla_accepted":provider == "ookla" and body["accept_ookla"],
+                })
+        finally:
+            self.speed_setup_lock.release()
+        return self.speed_info(connection)
+
     def start_speed(self, connection, manual=False):
-        if not connection.speed_host:
-            return "disabled"
         with self.speed_state_lock:
+            config = self.speed_config(connection)
+            provider = config["provider"]
+            if (provider == "off" or (provider == "iperf3" and not connection.speed_host)
+                    or (provider == "ookla" and not config["ookla_accepted"])):
+                return "disabled"
+            if provider == "ookla" and not self.ookla.ready():
+                return "setup"
             if self.speed_running is not None:
                 return "busy"
             latest = self.storage.latest("speeds", connection.id)
-            if manual and latest and time.time() - latest["ts"] < 30:
-                return "cooldown"
+            if manual:
+                cooldown = 300 if provider == "ookla" else 30
+                if latest and time.time() - latest["ts"] < cooldown:
+                    return "cooldown"
+            elif not config["automatic"] or (latest and time.time() - latest["ts"] < config["interval"]):
+                return "not_due"
             self.speed_running = connection.id
         def work():
             try:
-                self.storage.record("speeds", connection.id, speed_test(connection))
+                result = self.ookla.test(connection) if provider == "ookla" else speed_test(connection)
+                self.storage.record("speeds", connection.id, {**result,"provider":provider})
             except Exception:
                 LOG.exception("Throughput test failed for %s",connection.id)
-                self.storage.record("speeds",connection.id,{"upload_mbps":None,"download_mbps":None})
+                self.storage.record("speeds",connection.id,{"provider":provider,"upload_mbps":None,"download_mbps":None,"error":"Speed test failed."})
             finally:
                 with self.speed_state_lock:
                     self.speed_running = None
@@ -113,8 +186,7 @@ class Monitor:
                 last_ip = current["public_ip"] or last_ip
                 previous = current
                 synchronize(self.storage,connection,current["public_ip"])
-                last_speed = self.storage.latest("speeds", connection.id)
-                if connection.speed_host and current["online"] and (not last_speed or time.time() - last_speed["ts"] >= connection.speed_interval):
+                if current["online"]:
                     self.start_speed(connection)
             except Exception:
                 LOG.exception("Polling failed for %s", connection.id)

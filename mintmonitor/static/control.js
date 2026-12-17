@@ -2,10 +2,12 @@
 (() => {
   const $ = id => document.getElementById(id);
   let selected = null, persistence = false, serverBusy = false, diagnosticsBusy = false, cellBusy = false, gatewayBusy = false;
+  let speedDirty = false, speedSetupBusy = false;
   const transferBytes = 8 * 1024 * 1024;
   function text(id,value) { $(id).textContent = value; }
   function buttons() {
     $("run-server-speed").disabled = !selected?.speed_enabled || selected?.speed_running || serverBusy;
+    $("save-speed-settings").disabled = !selected || speedSetupBusy || selected.speed_running;
     $("run-diagnostics").disabled = !selected || diagnosticsBusy;
     $("load-cell").disabled = !selected?.management_enabled || cellBusy;
     $("save-gateway-password").disabled = !persistence || !selected?.management_available || gatewayBusy;
@@ -23,7 +25,17 @@
     text("gateway-credential-note",selected.management_available
       ? selected.name + " · " + (selected.management_enabled ? "Management enabled" : "Connect using the gateway admin password")
       : "Gateway management is unavailable for this connection.");
-    if (!serverBusy) text("server-speed-status",selected.speed_running ? "Running…" : selected.speed_enabled ? "Ready for a test" : "Configure speed_host in config.json.");
+    if (!serverBusy) {
+      const result=selected.speed;
+      const metrics=result?.provider==="ookla" && result.latency_ms!=null ? "Last Ookla test · Latency "+result.latency_ms+" ms"+(result.jitter_ms!=null?" · Jitter "+result.jitter_ms+" ms":"") : "";
+      text("server-speed-status",selected.speed_running ? "Running…" : result?.error || (selected.speed_enabled ? metrics || "Ready for a test" : "Enable a provider in Settings."));
+    }
+    text("server-speed-provider",selected.speed_provider === "ookla" ? "Ookla Speedtest" : selected.speed_provider === "iperf3" ? "iperf3 throughput" : "Internet speed test");
+    const planned=selected.speed_next;
+    text("server-speed-schedule",selected.speed_running ? "Test in progress" : !selected.speed_automatic ? "Automatic testing off" :
+      planned ? (planned*1000 <= Date.now() ? "Due when online" : "Next scheduled: " + new Date(planned*1000).toLocaleString()) : "Setup required");
+    if (changed) { speedDirty = false; text("speed-setup-status",""); }
+    if (!speedDirty && !speedSetupBusy) renderSpeedSettings();
     buttons();
   });
   async function json(path,body) {
@@ -34,6 +46,68 @@
     return value;
   }
   const endpoint = (cid,resource) => "connections/"+encodeURIComponent(cid)+"/"+resource;
+  function speedIntervals(value) {
+    const provider = $("speed-provider").value;
+    const options = [[300,"5 minutes"],[900,"15 minutes"],[1800,"30 minutes"],[3600,"1 hour"],[7200,"2 hours"],[14400,"4 hours"],[21600,"6 hours"],[43200,"12 hours"],[86400,"24 hours"]];
+    const min = provider === "ookla" ? 3600 : 300;
+    const allowed = options.filter(([seconds]) => seconds >= min);
+    if (Number.isInteger(value) && value >= min && value <= 86400 && !allowed.some(([seconds]) => seconds === value)) {
+      allowed.push([value, value + " seconds (custom)"]); allowed.sort((a,b)=>a[0]-b[0]);
+    }
+    const select = $("speed-interval"); select.replaceChildren();
+    for (const [seconds,label] of allowed) select.add(new Option(label, seconds));
+    select.value = String(value >= min && value <= 86400 ? value : (provider==="ookla"?21600:3600));
+  }
+  function speedFields() {
+    const provider=$("speed-provider").value;
+    $("speed-ookla-consent").hidden = provider !== "ookla";
+    $("speed-auto").disabled = provider === "off";
+    $("speed-interval").disabled = provider === "off" || !$("speed-auto").checked;
+    text("save-speed-settings",provider==="ookla" && !selected?.speed_ookla_ready ? "Set up Ookla and save" : "Save speed test settings");
+  }
+  function renderSpeedSettings() {
+    if (!selected) return;
+    $("speed-provider").disabled=false;
+    $("speed-provider").querySelector('option[value="iperf3"]').disabled=!selected.speed_iperf_available;
+    $("speed-provider").querySelector('option[value="ookla"]').disabled=!selected.speed_ookla_available && selected.speed_provider!=="ookla";
+    $("speed-provider").value=selected.speed_provider || "off";
+    $("speed-auto").checked=!!selected.speed_automatic;
+    $("speed-accept").checked=!!selected.speed_ookla_accepted;
+    speedIntervals(selected.speed_interval || 3600);
+    text("speed-setup-note",selected.name + " · " + (selected.speed_ookla_ready ? "Ookla CLI ready" : selected.speed_ookla_available ? "One-click Ookla setup available" : "Automatic Ookla setup unavailable on this platform"));
+    speedFields();
+  }
+  $("speed-provider").addEventListener("change",()=>{
+    speedDirty=true;
+    speedIntervals($("speed-provider").value==="ookla" ? 21600 : 3600);
+    if ($("speed-provider").value==="off") $("speed-auto").checked=false;
+    speedFields();
+  });
+  $("speed-auto").addEventListener("change",()=>{speedDirty=true;speedFields();});
+  $("speed-interval").addEventListener("change",()=>{speedDirty=true;});
+  $("speed-accept").addEventListener("change",()=>{speedDirty=true;});
+  $("speed-settings-form").addEventListener("submit",async e=>{
+    e.preventDefault();
+    if (!selected || speedSetupBusy) return;
+    const cid=selected.id, provider=$("speed-provider").value;
+    const accepted=$("speed-accept").checked;
+    if (provider==="ookla" && !accepted) {text("speed-setup-status","Review and accept Ookla's terms first.");return;}
+    const payload={provider,automatic:$("speed-auto").checked,interval:Number($("speed-interval").value),accept_ookla:accepted,confirm:true};
+    if (!window.confirm(provider==="ookla" ? "Save Ookla settings and download the official CLI if needed? Automatic tests may use substantial internet data." : "Save these speed test settings?")) return;
+    speedSetupBusy=true;buttons();text("speed-setup-status",provider==="ookla"?"Preparing official Speedtest CLI…":"Saving settings…");
+    for (const id of ["speed-provider","speed-auto","speed-interval","speed-accept"]) $(id).disabled=true;
+    try {
+      const result=await json(endpoint(cid,"speed-settings"),payload);
+      if(selected?.id===cid){selected={...selected,...result};speedDirty=false;text("speed-setup-status","Speed test settings saved.");}
+    } catch(error) {if(selected?.id===cid)text("speed-setup-status",error.message);}
+    finally {
+      speedSetupBusy=false;
+      for (const id of ["speed-provider","speed-auto","speed-interval","speed-accept"]) $(id).disabled=false;
+      if(!speedDirty)renderSpeedSettings();else speedFields();
+      buttons();
+      refresh();
+    }
+  });
   async function setup() {
     try {
       const info = await json("settings");
@@ -77,7 +151,7 @@
     if(window.confirm("Disable stored gateway management credentials?"))gatewayCredentials("");
   });
   $("run-server-speed").addEventListener("click",async()=>{
-    if(!selected || !window.confirm("Run a bounded upload/download test to the configured iperf3 server?"))return;
+    if(!selected || !window.confirm(selected.speed_provider==="ookla" ? "Run an Ookla internet speed test? This may transfer substantial data." : "Run a bounded upload/download test to the configured iperf3 server?"))return;
     const cid=selected.id;serverBusy=true;buttons();text("server-speed-status","Starting speed test…");
     try {
       await json(endpoint(cid,"speed-test"),{confirm:true});
@@ -87,7 +161,7 @@
         if(!state.speed_running){
           if(selected?.id===cid){
             const result=state.speed || {};
-            text("server-speed-status","Download: "+(result.download_mbps??"—")+" Mbps · Upload: "+(result.upload_mbps??"—")+" Mbps");
+            text("server-speed-status",result.error || ("Download: "+(result.download_mbps??"—")+" Mbps · Upload: "+(result.upload_mbps??"—")+" Mbps" + (result.latency_ms!=null?" · Latency: "+result.latency_ms+" ms":"") + (result.jitter_ms!=null?" · Jitter: "+result.jitter_ms+" ms":"")));
             selected=state;refresh();
           }
           return;

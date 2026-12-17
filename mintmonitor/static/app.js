@@ -110,7 +110,7 @@ async function refresh() {
     set("ping-details", "Loss " + fmt(last?.packet_loss_percent,1,"%") + " · RTT variation " + fmt(last?.rtt_variation_ms,1," ms"));
     set("uptime", fmt(c.uptime_24h.percent, 2, "%")); set("sample-count", c.uptime_24h.samples + " samples in last 24h");
     set("download", fmt(c.speed?.download_mbps, 1, " Mbps")); set("upload", fmt(c.speed?.upload_mbps, 1, " Mbps"));
-    for (const note of document.querySelectorAll(".speed-note")) note.textContent = c.speed ? "Last test: " + when(c.speed.ts) : c.speed_enabled ? "Awaiting first test" : "Speed test disabled";
+    for (const note of document.querySelectorAll(".speed-note")) note.textContent = c.speed ? (c.speed.provider==="ookla"?"Ookla":"iperf3") + " · " + when(c.speed.ts) : c.speed_enabled ? "Awaiting first test" : "Speed test disabled";
     set("gateway-note", gateway?.status === "available" ? "Read-only telemetry" + (gateway.uptime_seconds != null ? " · Uptime " + Math.floor(gateway.uptime_seconds / 3600) + "h" : "") : c.adapter === "none" ? "Gateway telemetry disabled." : "Telemetry unavailable or unsupported. Internet probes remain active.");
     radio("5g", gateway?.signal?.["5g"]); radio("4g", gateway?.signal?.["4g"]);
     state.charts = [
