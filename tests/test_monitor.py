@@ -67,7 +67,7 @@ class GatewayTests(unittest.TestCase):
     def test_unavailable(self, curl):
         self.assertEqual(TmiGateway().read(Connection.parse({"id":"mint"})), {"status":"unavailable"})
 
-    @patch("mintmonitor.probes.ping", return_value=None)
+    @patch("mintmonitor.probes.ping_details", return_value={"latency_ms":None,"packet_loss_percent":None,"rtt_variation_ms":None})
     @patch("mintmonitor.probes.public_ip", return_value="8.8.8.8")
     def test_public_ip_success_without_ping(self, ip, ping):
         row = sample(Connection.parse({"id":"test","adapter":"none"}))

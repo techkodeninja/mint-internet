@@ -27,7 +27,7 @@ function chart(id, data, series, hours) {
   const ctx = canvas.getContext("2d"); ctx.scale(ratio, ratio);
   const vals = data.flatMap(row => series.map(s => s.get(row))).filter(Number.isFinite);
   const summary = el(id.replace("-chart", "-summary"));
-  ctx.font = "11px system-ui"; ctx.fillStyle = "#93aea4";
+  ctx.font = "11px system-ui"; ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim();
   if (!vals.length) {
     ctx.textAlign = "center"; ctx.fillText("No measurements in this window", w / 2, h / 2);
     summary.textContent = "Waiting for measurable data.";
@@ -43,8 +43,8 @@ function chart(id, data, series, hours) {
   ctx.textAlign = "right";
   for (let i = 0; i <= 4; i++) {
     const v = min + (max - min) * i / 4, py = y(v);
-    ctx.fillStyle = "#93aea4"; ctx.fillText(v.toFixed(max - min < 5 ? 1 : 0), left - 6, py + 4);
-    ctx.strokeStyle = "#284039"; ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim(); ctx.fillText(v.toFixed(max - min < 5 ? 1 : 0), left - 6, py + 4);
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--line").trim(); ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
   }
   for (const s of series) {
     ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 2; ctx.beginPath();
@@ -58,7 +58,7 @@ function chart(id, data, series, hours) {
     ctx.stroke();
     for (const row of data) { const value = s.get(row); if (Number.isFinite(value)) { ctx.beginPath(); ctx.arc(x(row.ts), y(value), data.length < 100 ? 2.7 : 1.2, 0, Math.PI * 2); ctx.fill(); } }
   }
-  ctx.fillStyle = "#93aea4"; ctx.textAlign = "left";
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim(); ctx.textAlign = "left";
   const timeLabel = t => new Date(t * 1000).toLocaleString([], hours > 24 ? {month:"short", day:"numeric"} : {hour:"2-digit", minute:"2-digit"});
   ctx.fillText(timeLabel(start), left, h - 5); ctx.textAlign = "right"; ctx.fillText(timeLabel(end), right, h - 5);
   summary.textContent = series.map(s => {
@@ -89,6 +89,14 @@ async function refresh() {
     for (const c of result.connections) { const opt = document.createElement("option"); opt.value = c.id; opt.textContent = c.name; select.append(opt); }
     const c = result.connections.find(item => item.id === prior) || result.connections[0];
     if (!c) throw new Error("No configured connections.");
+    const overview=el("link-overview");overview.replaceChildren();overview.hidden=result.connections.length<=1;
+    for(const link of result.connections){
+      const button=document.createElement("button");button.type="button";button.className="link-summary";
+      const name=document.createElement("strong"),detail=document.createElement("span");name.textContent=link.name;
+      detail.textContent=(link.stale?"Stale":link.latest?.online?"Online":"Probes offline")+" · "+fmt(link.latest?.latency_ms,1," ms");
+      button.setAttribute("aria-pressed",String(link.id===c.id));button.append(name,detail);
+      button.addEventListener("click",()=>{state.selection=link.id;refresh();});overview.append(button);
+    }
     select.value = c.id; state.selection = c.id;
     document.dispatchEvent(new CustomEvent("mint-connection", {detail:c}));
     const hours = Number(el("hours").value), base = "connections/" + encodeURIComponent(c.id) + "/";
@@ -99,15 +107,16 @@ async function refresh() {
     set("updated", last ? "Last sample " + when(last.ts) + (c.stale ? " · stale" : "") : "Waiting for the first sample…");
     set("gateway", [gateway?.model, gateway?.firmware, c.gateway_url].filter(Boolean).join(" · ") || "Generic internet monitor");
     set("ip", last?.public_ip || "—"); set("latency", fmt(last?.latency_ms, 1, " ms"));
+    set("ping-details", "Loss " + fmt(last?.packet_loss_percent,1,"%") + " · RTT variation " + fmt(last?.rtt_variation_ms,1," ms"));
     set("uptime", fmt(c.uptime_24h.percent, 2, "%")); set("sample-count", c.uptime_24h.samples + " samples in last 24h");
     set("download", fmt(c.speed?.download_mbps, 1, " Mbps")); set("upload", fmt(c.speed?.upload_mbps, 1, " Mbps"));
     for (const note of document.querySelectorAll(".speed-note")) note.textContent = c.speed ? "Last test: " + when(c.speed.ts) : c.speed_enabled ? "Awaiting first test" : "Speed test disabled";
     set("gateway-note", gateway?.status === "available" ? "Read-only telemetry" + (gateway.uptime_seconds != null ? " · Uptime " + Math.floor(gateway.uptime_seconds / 3600) + "h" : "") : c.adapter === "none" ? "Gateway telemetry disabled." : "Telemetry unavailable or unsupported. Internet probes remain active.");
     radio("5g", gateway?.signal?.["5g"]); radio("4g", gateway?.signal?.["4g"]);
     state.charts = [
-      ["latency-chart",history.items,[{get:r=>r.latency_ms,label:"Latency",color:"#60e1ad"}],hours],
-      ["signal-chart",history.items,[{get:r=>r.gateway?.signal?.["5g"]?.rsrp,label:"5G RSRP",color:"#60e1ad"}],hours],
-      ["speed-chart",speeds.items,[{get:r=>r.download_mbps,label:"Download",color:"#60e1ad"},{get:r=>r.upload_mbps,label:"Upload",color:"#8bbcff"}],hours]
+      ["latency-chart",history.items,[{get:r=>r.latency_ms,label:"Latency",color:getComputedStyle(document.documentElement).getPropertyValue("--mint").trim()}],hours],
+      ["signal-chart",history.items,[{get:r=>r.gateway?.signal?.["5g"]?.rsrp,label:"5G RSRP",color:getComputedStyle(document.documentElement).getPropertyValue("--mint").trim()}],hours],
+      ["speed-chart",speeds.items,[{get:r=>r.download_mbps,label:"Download",color:getComputedStyle(document.documentElement).getPropertyValue("--mint").trim()},{get:r=>r.upload_mbps,label:"Upload",color:getComputedStyle(document.documentElement).getPropertyValue("--blue").trim()}],hours]
     ];
     renderCharts(); renderEvents(events.items); el("error").hidden = true;
   } catch (error) {

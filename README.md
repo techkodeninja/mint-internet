@@ -6,6 +6,12 @@ This is an independent project, not an official Mint Mobile or T-Mobile product.
 
 ## Features
 
+- Password-protected first-run setup on an interactive localhost instance; permanent dashboard password stored as a salted PBKDF2 hash.
+- Automatic literal `.env` and local `config.json` loading; verified per-gateway administrator credentials saved from Settings.
+- On-demand server iperf3 and browser-to-monitor throughput tests, packet loss and RTT variation.
+- Read-only serving-cell details, fixed-target diagnostics, multi-link overview and light/dark themes.
+- Prometheus metrics and opt-in No-IP/Cloudflare IPv4 DDNS.
+
 - Online/offline probe status, public IPv4, average latency, and sample-based 24-hour availability.
 - Local TMI monitoring adapter. Shows available 4G/5G bands, signal metrics (RSRP, RSRQ, SINR, RSSI), bars, PCI, model/firmware and gateway uptime when returned.
 - Optional TMO-G4AR administration: edit existing SSIDs/passwords/broadcast and band assignment, toggle supported radios, view connected devices, and request a reboot.
@@ -92,7 +98,16 @@ Do not share raw gateway output publicly; it may contain sensitive identifiers. 
 
 By default gateway administration is **disabled**. The gateway account is separate from the dashboard login and Wi-Fi password. Use the current **gateway admin password** (typically printed on the device label unless you changed it). Only enable management for trusted LAN gateways you own/administer, and connect the monitor by Ethernet so Wi-Fi changes cannot cut off management access.
 
-For a native Linux launch with one TMI gateway:
+For a native Linux launch, you can now simply run:
+
+```bash
+cp -n config.example.json config.json
+python3 -m mintmonitor
+```
+
+If no dashboard password was configured or saved, in an interactive terminal with the default localhost binding the app prints a randomly generated temporary password. Open the dashboard with that password, choose **Settings → Save dashboard password**, then sign in again using the permanent password. The temporary credential is never saved. Select your TMI link and enter its local admin password under **Settings → Connect and save**. The app verifies the gateway login and AP schema before saving, and management becomes available immediately. You can disable stored gateway management from Settings. A protected `data/credentials.json` (mode 0600, or the same directory as the configured database) stores the salted dashboard hash and gateway admin passwords; the latter must be recoverable for local gateway authentication and are not encrypted at rest. Never publish this file or send it to a third party. Saved credentials override startup environment values. Do not expose HTTP Basic over untrusted networks; use HTTPS or an SSH tunnel. Headless or non-loopback first-time startup still requires a strong `MINT_PASSWORD` or previously saved dashboard password.
+
+Optionally use a mode-0600 `.env` for native Linux; the application reads literal assignments automatically without executing shell syntax. Existing environment values override `.env` settings, and `config.json` is detected automatically when `MINT_CONFIG` is omitted. For a shell launch using environment variables with one TMI gateway:
 
 ```bash
 export MINT_CONFIG="$PWD/config.json"
@@ -129,6 +144,61 @@ All alerts are disabled until configured. Set any combination of:
 
 Event kinds: `outage`, `recovered`, `ip_changed`. Notifications are sent once per detected transition, without the actual IP address in alert text. They are best-effort: failures are logged without secrets, and they are not queued or retried. The event log remains available locally. Alert delivery requires working internet routing from the monitor; an alert during a total outage may fail. A single failed sample can trigger a transition, so tune the interval and probe targets accordingly.
 
+## Advanced control center
+
+### Manual and browser throughput tests
+
+Configure an iperf3 target as before, then click **Performance history → Run server test**; the same bounded server-side test runs asynchronously, appears in the historical charts, and resets the next scheduled test based on completion time. Only one iperf3 test runs at once; a manual test has a 30-second completion cooldown.
+
+**Run browser test** transfers exactly 8 MiB of random data in each direction between your browser and this monitor. It needs no installed client software on Windows/macOS/Linux or mobile platforms. This is a finite-transfer estimate including request overhead, not a maximum-line-rate benchmark; results are displayed locally in the browser and are not mixed into the historical server tests. If the monitor is on the LAN, it measures LAN/Wi-Fi, not the ISP. To measure a remote internet path from a client, use the dashboard hosted on a trusted external server over HTTPS; if you need an integrated remote browser-test target, that is future work.
+
+### Diagnostics, cellular details and multi-WAN
+
+Use Diagnostics to check the configured ping target, packet loss, RTT standard deviation (variation, not one-way jitter), public IPv4 and system DNS lookup of the public-IP provider. No arbitrary destinations can be entered from the browser. Serving-cell telemetry is an authenticated, allowlisted G4AR request; firmware may return an unsupported format. Multi-connection cards show each configured link's probe status but do not assert which WAN UniFi has selected; use policy routing and/or isolated monitoring instances to identify each path. Direct UniFi controller integration, tower geolocation, traceroute, usage counters and scheduled/automatic gateway reboot are not implemented.
+
+### Prometheus / Grafana
+
+Scrape `/metrics` with the existing monitoring-only API token or HTTP Basic authentication. Example Prometheus job (use your HTTPS/private monitor address and a protected token file):
+
+```yaml
+scrape_configs:
+  - job_name: mint-internet
+    scheme: https
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/mint-token
+    static_configs:
+      - targets: ["mint.example.internal"]
+```
+
+Metrics include `mint_probe_online`, `mint_sample_age_seconds`, `mint_latency_ms`, `mint_packet_loss_percent`, `mint_rtt_variation_ms`, `mint_availability_24h_percent`, `mint_signal_rsrp`, `mint_signal_sinr`, `mint_download_mbps` and `mint_upload_mbps`, labeled by connection and cellular radio where relevant. Unavailable readings are omitted; check sample age. Grafana can visualize these metrics from Prometheus and Home Assistant/n8n can use the authenticated REST endpoints and existing webhooks. A packaged Grafana dashboard and native Home Assistant/UniFi plugins are not included.
+
+### Optional Dynamic DNS (No-IP or Cloudflare)
+
+Disabled by default. Configure only hostnames and records you manage, and ensure the intended WAN is selected. The monitor sends its observed public IPv4 on first successful probe and subsequent changes; state is persisted in SQLite. Updates occur at most once every five minutes per connection, with one-hour backoff following an error. Changing the configuration target resets that target's history. It does not confirm inbound reachability through CGNAT.
+
+In a connection object with ID `mint`, set one of:
+
+```json
+"ddns": {"provider":"noip","hostname":"your-host.ddns.net"}
+```
+
+Add these private entries to your mode-0600 `.env` (use a scoped DDNS key, not your account password):
+
+```dotenv
+MINT_DDNS_USERNAME_MINT=your_ddns_key_username
+MINT_DDNS_PASSWORD_MINT=your_ddns_key_password
+```
+
+Or configure an existing Cloudflare A record:
+
+```json
+"ddns": {"provider":"cloudflare","hostname":"your-host.example.com","zone_id":"YOUR_32_HEX_ZONE_ID","record_id":"YOUR_32_HEX_RECORD_ID"}
+```
+
+Set `MINT_DDNS_TOKEN_MINT` in `.env` to a zone-scoped DNS edit token. The app verifies the exact A record name, updates only its content, and checks the returned address. Never use an unrestricted global API key. For different IDs, uppercase the slug and replace hyphens with underscores. Docker Compose users must explicitly pass the corresponding DDNS variables into the service environment. Credentials are never sent to the local API or logs. See [No-IP update protocol](https://developer.noip.com/reference/nic_update) and [Cloudflare DNS record update](https://developers.cloudflare.com/api/dns/records/methods/edit/). All provider tests are mocked; no live DNS records were changed.
+
 ## API
 
 The monitoring API returns JSON. Times are Unix seconds (UTC); numbers with unavailable measurements are null. Authenticate using HTTP Basic, or configure `MINT_API_TOKEN` and pass `Authorization: Bearer <token>`. Avoid putting credentials in command history or URLs. For example, from the monitor host:
@@ -148,7 +218,7 @@ curl -u admin 'http://127.0.0.1:8080/api/v1/connections/mint/history?hours=6&lim
 | `/api/v1/connections/{id}/speeds` | Throughput test history |
 | `/api/v1/connections/{id}/events` | Recent events (newest first) |
 
-History and speeds accept `hours` (1–8760; default 24) and `limit` (1–10000; default 1000). Events accepts `limit` up to 1000. All other application endpoints require authentication. The API never accepts a user-supplied network target or arbitrary gateway command.
+History and speeds accept `hours` (1–8760; default 24) and `limit` (1–10000; default 1000). Events accepts `limit` up to 1000. All other application endpoints require authentication. `GET /metrics` is also available for authenticated monitoring clients. The browser speed endpoints, local settings, diagnostics, manual speed test and gateway credential routes require administrator Basic authentication and explicit same-origin actions for transfers/writes. The API never accepts a user-supplied network target or arbitrary gateway command.
 
 Optional management routes (dashboard Basic auth only):
 
@@ -196,9 +266,7 @@ cd mint-internet
 No pip install, Node.js runtime, or database server is necessary.
 
 ```bash
-cp config.example.json config.json
-export MINT_CONFIG="$PWD/config.json"
-read -rsp "Dashboard password: " MINT_PASSWORD; export MINT_PASSWORD
+cp -n config.example.json config.json
 python3 -m mintmonitor
 ```
 
@@ -210,7 +278,7 @@ For a persistent systemd installation, install the code under `/opt/mint-interne
 
 ```bash
 python3 -m unittest discover -s tests -v
-node --check mintmonitor/static/app.js && node --check mintmonitor/static/manage.js
+node --check mintmonitor/static/app.js && node --check mintmonitor/static/manage.js && node --check mintmonitor/static/control.js
 ```
 
 The tests cover configuration validation, gateway parsing/fallback, sensitive-field filtering, probe behavior, database/history/retention, transitions, and HTTP authentication, management authorization and CSRF protection, sanitized gateway responses, safe readback, and simulated Wi-Fi writes and reboot. The GitHub Actions workflow also builds and smoke-tests Docker. The unit tests use simulated telemetry and do not require your hardware or internet connection.
