@@ -34,4 +34,7 @@ def prometheus(settings,storage):
         emit("availability_24h_percent",labels,storage.uptime(c.id,time.time()-86400)["percent"])
         speed = storage.latest("speeds",c.id) or {}
         for key in ("download_mbps","upload_mbps"): emit(key,labels,speed.get(key))
+        if speed.get("provider") == "ookla":
+            for key in ("latency_ms","jitter_ms","packet_loss_percent"):
+                emit("speedtest_"+key,labels,speed.get(key))
     return "\n".join(lines)+"\n"

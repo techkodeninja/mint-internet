@@ -24,6 +24,7 @@ class Storage:
             CREATE TABLE IF NOT EXISTS speeds (
               id INTEGER PRIMARY KEY, connection TEXT NOT NULL, ts REAL NOT NULL, data TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS speed_lookup ON speeds(connection, ts DESC);
+            CREATE TABLE IF NOT EXISTS speed_settings (connection TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ddns (connection TEXT NOT NULL,target TEXT NOT NULL,ip TEXT NOT NULL,ts REAL NOT NULL,ok INTEGER NOT NULL,PRIMARY KEY(connection,target));
             """)
 
@@ -98,3 +99,13 @@ class Storage:
             db.execute("INSERT INTO ddns(connection,target,ip,ts,ok) VALUES(?,?,?,?,?) "
                        "ON CONFLICT(connection,target) DO UPDATE SET ip=excluded.ip,ts=excluded.ts,ok=excluded.ok",
                        (connection,target,ip,time.time(),int(ok)))
+
+    def speed_settings(self, connection):
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM speed_settings WHERE connection=?",(connection,)).fetchone()
+        return json.loads(row["data"]) if row else None
+
+    def save_speed_settings(self, connection, data):
+        with self.connect() as db:
+            db.execute("INSERT INTO speed_settings(connection,data) VALUES(?,?) ON CONFLICT(connection) DO UPDATE SET data=excluded.data",
+                       (connection,json.dumps(data,allow_nan=False)))

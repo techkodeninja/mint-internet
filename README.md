@@ -8,7 +8,7 @@ This is an independent project, not an official Mint Mobile or T-Mobile product.
 
 - Password-protected first-run setup on an interactive localhost instance; permanent dashboard password stored as a salted PBKDF2 hash.
 - Automatic literal `.env` and local `config.json` loading; verified per-gateway administrator credentials saved from Settings.
-- On-demand server iperf3 and browser-to-monitor throughput tests, packet loss and RTT variation.
+- On-demand Ookla or iperf3 internet speed tests and browser-to-monitor throughput tests, packet loss and RTT variation.
 - Read-only serving-cell details, fixed-target diagnostics, multi-link overview and light/dark themes.
 - Prometheus metrics and opt-in No-IP/Cloudflare IPv4 DDNS.
 
@@ -17,7 +17,7 @@ This is an independent project, not an official Mint Mobile or T-Mobile product.
 - Optional TMO-G4AR administration: edit existing SSIDs/passwords/broadcast and band assignment, toggle supported radios, adjust exposed Wi-Fi radio transmit power, view connected devices, and request a reboot.
 - Connection selector; independent connection history and event logs.
 - Time-windowed latency, 5G RSRP, and upload/download graphs.
-- Scheduled, rate-limited iperf3 throughput tests (disabled by default).
+- Guided Ookla CLI setup and per-connection automatic speed test scheduling; optional rate-limited iperf3 (disabled by default unless configured).
 - Outage, recovery, and public IP change alerts via generic webhooks, Discord, or Telegram.
 - Password-protected dashboard and HTTP Basic or optional Bearer token API authentication.
 - Persistent SQLite storage and configurable retention.
@@ -65,7 +65,7 @@ The configuration file is trusted operator input, read at startup; restart after
 | `connections[].ping_target` | `1.1.1.1`; reachable IPv4 host |
 | `connections[].ip_url` | `https://api.ipify.org`; HTTPS endpoint returning only IPv4 |
 | `connections[].interface` | Optional local source IPv4 address; not an interface name |
-| `connections[].speed_host` | Optional operator-owned iperf3 server; null disables testing |
+| `connections[].speed_host` | Optional operator-owned iperf3 server; null disables iperf3 (Ookla is configured in the dashboard) |
 | `connections[].speed_port` | 5201 |
 | `connections[].speed_interval` | 3600 seconds; 300–86400 |
 | `connections[].speed_seconds` | 5 seconds per direction; 1–15 |
@@ -126,7 +126,17 @@ For Docker Compose, set `MINT_GATEWAY_PASSWORD` in the protected local `.env` an
 
 SSID creation/deletion, channel selection, firewall/port forwarding, account settings, and factory reset are **not** supported. The gateway API is unofficial. A typical gateway uses plain HTTP on the LAN; its login and Wi-Fi key travel unencrypted between the monitor and gateway, so keep that network trusted and never expose the gateway API publicly.
 
-### Scheduled speed tests
+### Internet speed tests (no separate server required)
+
+Open **Settings → Internet speed test**, select your connection, choose **Ookla Speedtest**, read the linked license, terms and privacy notice, and accept them if your use is permitted. Optionally enable **Run automatically when online** (six hours is the suggested interval), then click **Set up Ookla and save**. Use **Performance history → Run server test** for an on-demand measurement. Settings are stored in the local SQLite database, survive restarts, and take effect without restarting the monitor.
+
+- The installer detects an existing official Ookla CLI or downloads version 1.2.0 directly from Ookla into `tools/ookla` beside the database. No sudo, system package manager, third-party Python dependency, separate test server, or Docker is required. Automatic setup targets Linux x86-64/ARM64, macOS Intel/Apple Silicon and Windows x64; other platforms require a compatible official CLI on PATH. These targets are implemented but not all tested on real hardware. The monitor's other probes/deployment steps are primarily Linux-oriented. For a failed installation, check permissions and connectivity, install the official CLI from [Ookla's download page](https://www.speedtest.net/apps/cli) if necessary, then retry setup.
+- The installer verifies pinned SHA-256 archive digests from the [Linux packaging recipe](https://github.com/atomlong/ookla-speedtest-bin/blob/master/PKGBUILD), [official Ookla Homebrew formula](https://github.com/teamookla/homebrew-speedtest/blob/master/speedtest.rb) and [Microsoft WinGet manifest](https://github.com/microsoft/winget-pkgs/blob/master/manifests/o/Ookla/Speedtest/CLI/1.2.0/Ookla.Speedtest.CLI.installer.yaml), reads only the expected executable, and checks its version output before use. Mint Internet does not redistribute Ookla's binary. Updating the pinned version requires a project update with newly verified checksums.
+- **Consent and privacy:** Ookla's CLI is subject to its [EULA](https://www.speedtest.net/about/eula), [terms](https://www.speedtest.net/about/terms) and [privacy policy](https://www.speedtest.net/about/privacy). It is intended for permitted personal, non-commercial use on a personal computer. The monitor only invokes the test and passes the license/privacy acceptance flags after explicit administrator opt-in. Ookla receives test traffic and may collect connection metadata; the monitor stores measurement values, not Ookla's raw responses, IP addresses or share URLs.
+- Automatic Ookla testing is optional, only runs while the monitor's internet probes report online, and supports intervals of 1–24 hours. Manual tests have a five-minute cooldown; timing is measured from the last completed attempt. Full-speed tests can consume substantial data and temporarily saturate the connection. Only one server test runs across the monitor at a time. Disable the schedule or select **Disabled** to stop new tests; this does not uninstall the binary or clear historical measurements.
+- Results include download/upload in Mbps, latency/jitter in milliseconds, and packet loss when returned. Existing iperf3 history is retained and new results carry a provider field. When available, Prometheus exports `mint_speedtest_latency_ms`, `mint_speedtest_jitter_ms` and `mint_speedtest_packet_loss_percent` for Ookla. If source-IP binding is configured, the CLI receives that address via its IP binding option; verify your actual policy-routing path on multi-WAN deployments.
+
+### Advanced: scheduled iperf3 speed tests
 
 Install iperf3 on a server you own or have permission to use and start a server:
 
@@ -134,7 +144,7 @@ Install iperf3 on a server you own or have permission to use and start a server:
 iperf3 -s -p 5201
 ```
 
-Restrict TCP 5201 to the intended clients using your firewall or VPN. Never leave an unrestricted bandwidth-test service open to the internet. Set the connection's `speed_host` and optional `speed_port` in config.json. The service starts a bounded forward test and reverse test when online and due, with only one connection running a speed test at a time. These are **endpoint-to-endpoint TCP throughput measurements**, not a maximum-speed ISP certification. The target bitrate controls bandwidth usage (at defaults, roughly 125 MB total payload for both directions if the rate is reached, plus overhead). Raise the bitrate/duration only with consideration for your available bandwidth and data limits. Failed tests are stored as missing values. The latest and historical results are visible in the dashboard and API.
+Restrict TCP 5201 to the intended clients using your firewall or VPN. Never leave an unrestricted bandwidth-test service open to the internet. Set the connection's `speed_host` and optional `speed_port` in config.json. Existing configured iperf3 targets retain their automatic schedule by default; select iperf3 (advanced) in Settings to override scheduling without editing the configuration. The service starts a bounded forward test and reverse test when online and due, with only one connection running a speed test at a time. These are **endpoint-to-endpoint TCP throughput measurements**, not a maximum-speed ISP certification. The target bitrate controls bandwidth usage (at defaults, roughly 125 MB total payload for both directions if the rate is reached, plus overhead). Raise the bitrate/duration only with consideration for your available bandwidth and data limits. Failed tests are stored as missing values. The latest and historical results are visible in the dashboard and API.
 
 ### Alerts
 
@@ -150,7 +160,7 @@ Event kinds: `outage`, `recovered`, `ip_changed`. Notifications are sent once pe
 
 ### Manual and browser throughput tests
 
-Configure an iperf3 target as before, then click **Performance history → Run server test**; the same bounded server-side test runs asynchronously, appears in the historical charts, and resets the next scheduled test based on completion time. Only one iperf3 test runs at once; a manual test has a 30-second completion cooldown.
+Select a provider in Settings, then click **Performance history → Run server test**. The selected server-side test runs asynchronously, appears in the historical charts, and resets the next scheduled test based on completion time. Only one server test runs at once; a manual iperf3 test has a 30-second completion cooldown and an Ookla test has a five-minute cooldown.
 
 **Run browser test** transfers exactly 8 MiB of random data in each direction between your browser and this monitor. It needs no installed client software on Windows/macOS/Linux or mobile platforms. This is a finite-transfer estimate including request overhead, not a maximum-line-rate benchmark; results are displayed locally in the browser and are not mixed into the historical server tests. If the monitor is on the LAN, it measures LAN/Wi-Fi, not the ISP. To measure a remote internet path from a client, use the dashboard hosted on a trusted external server over HTTPS; if you need an integrated remote browser-test target, that is future work.
 
@@ -220,7 +230,7 @@ curl -u admin 'http://127.0.0.1:8080/api/v1/connections/mint/history?hours=6&lim
 | `/api/v1/connections/{id}/speeds` | Throughput test history |
 | `/api/v1/connections/{id}/events` | Recent events (newest first) |
 
-History and speeds accept `hours` (1–8760; default 24) and `limit` (1–10000; default 1000). Events accepts `limit` up to 1000. All other application endpoints require authentication. `GET /metrics` is also available for authenticated monitoring clients. The browser speed endpoints, local settings, diagnostics, manual speed test and gateway credential routes require administrator Basic authentication and explicit same-origin actions for transfers/writes. The API never accepts a user-supplied network target or arbitrary gateway command.
+History and speeds accept `hours` (1–8760; default 24) and `limit` (1–10000; default 1000). Events accepts `limit` up to 1000. All other application endpoints require authentication. `GET /metrics` is also available for authenticated monitoring clients. The browser speed endpoints, local settings, diagnostics, manual speed test, speed settings and gateway credential routes require administrator Basic authentication and explicit same-origin actions for transfers/writes. The API never accepts a user-supplied network target or arbitrary gateway command.
 
 Optional management routes (dashboard Basic auth only):
 
@@ -232,6 +242,8 @@ Optional management routes (dashboard Basic auth only):
 | POST `/api/v1/connections/{id}/reboot` | Confirmed reboot request |
 
 POST requests require JSON and `X-Mint-Action: confirmed`. Wi-Fi update body format: `{"revision":"<revision from GET>","confirm":true,"ssids":[{"index":0,"name":"New SSID"}]}`. Optional per-SSID changes: `password`, `broadcast`, `bands` (array of `2.4ghz` and/or `5.0ghz`). Optional `radios` maps a band to a boolean; optional `powers` maps a band to an integer from 10 to 100 (for example, `"powers":{"2.4ghz":50,"5.0ghz":100}`). GET reports recognized current percentage strings in `powers` and recommended presets in `power_options`, and experimental input limits in `power_range`. Reboot body: `{"confirm":true,"action":"reboot"}`. A stale revision or unverified write returns HTTP 409. Monitoring Bearer tokens cannot call these routes.
+
+Speed settings: POST `/api/v1/connections/{id}/speed-settings` with administrator Basic auth, `X-Mint-Action: confirmed` and JSON such as `{"provider":"ookla","automatic":true,"interval":21600,"accept_ookla":true,"confirm":true}`. Only use `accept_ookla:true` after reviewing and accepting the provider terms and privacy notice. Provider may be `off`, `iperf3` or `ookla`. Iperf3 requires the configured target; its allowed interval is 300–86400 seconds, while Ookla allows 3600–86400. The setup request may download the fixed vendor archive if the official executable is not present. `POST /api/v1/connections/{id}/speed-test` with `{"confirm":true}` starts an asynchronous manual check using the selected provider. GET status includes `speed_provider`, `speed_automatic`, `speed_interval`, `speed_next` (Unix time or null), readiness and setup availability. `speeds` results may include provider, latency, jitter, packet loss and a sanitized failure message.
 
 Example status fields (illustrative):
 

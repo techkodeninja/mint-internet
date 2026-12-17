@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from .credentials import Credentials, password_hash, verify_password
 from .g4ar import ManagementError, managers_for, G4AR, local_gateway
 from .integrations import diagnostics, prometheus
+from .ookla import OoklaError
 
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -53,7 +54,9 @@ def handler_factory(settings, storage, monitor=None):
         return {"id":c.id,"name":c.name,"adapter":c.adapter,"gateway_url":c.gateway,"ping_target":c.ping_target,
                 "management_enabled":c.id in managers,"management_available":c.adapter=="tmi" and local_gateway(c.gateway),
                 "ddns_enabled":bool(c.ddns),"ddns_status":(storage.ddns(c.id,json.dumps(c.ddns,sort_keys=True)) if c.ddns else None),
-                "speed_enabled":bool(c.speed_host),"speed_running":bool(monitor and monitor.speed_status(c)),
+                **(monitor.speed_info(c) if monitor else {"speed_enabled":bool(c.speed_host),"speed_running":False,
+                    "speed_provider":"iperf3" if c.speed_host else "off","speed_automatic":bool(c.speed_host),
+                    "speed_interval":c.speed_interval,"speed_iperf_available":bool(c.speed_host)}),
                 "interval_seconds":settings.interval,"latest":last,
                 "stale":last is None or time.time()-last["ts"]>max(180,settings.interval*3),
                 "uptime_24h":storage.uptime(c.id,time.time()-86400),"speed":storage.latest("speeds",c.id)}
@@ -187,7 +190,7 @@ def handler_factory(settings, storage, monitor=None):
             connection_route=len(parts)==5 and parts[:3]==["api","v1","connections"] and parts[3] in connections
             resource=parts[4] if connection_route else None
             if (path not in ("/api/v1/settings","/api/v1/browser-speed/upload")
-                and (not connection_route or resource not in ("wifi","reboot","credentials","speed-test","diagnostics") or
+                and (not connection_route or resource not in ("wifi","reboot","credentials","speed-test","speed-settings","diagnostics") or
                      (resource in ("wifi","reboot") and parts[3] not in managers))):
                 self.json(405,{"error":"Operation not enabled."},{"Allow":"GET"});return
             if not self.admin(): return
@@ -234,10 +237,16 @@ def handler_factory(settings, storage, monitor=None):
                             if candidate: managers[cid]=candidate
                             else: managers.pop(cid,None)
                     self.json(200,{"status":"saved","management_enabled":bool(password)});return
+                if resource=="speed-settings":
+                    if not monitor: raise ManagementError("Speed test setup is unavailable.",409)
+                    try: info=monitor.configure_speed(c,body)
+                    except ValueError as error: raise ManagementError(str(error),400) from None
+                    except OoklaError as error: raise ManagementError(str(error),409) from None
+                    self.json(200,{"status":"saved",**info});return
                 if resource=="speed-test":
                     if body!={"confirm":True} or body["confirm"] is not True:raise ManagementError("Confirmation required.",400)
                     state=monitor.start_speed(c,manual=True) if monitor else "disabled"
-                    if state!="started":raise ManagementError({"disabled":"Configure an iperf3 speed_host first.","busy":"A throughput test is already running.","cooldown":"Wait 30 seconds after the last test."}.get(state,"Test unavailable."),409)
+                    if state!="started":raise ManagementError({"disabled":"Enable a speed test provider in Settings first.","setup":"Run Ookla setup in Settings first.","busy":"A throughput test is already running.","cooldown":"Wait for the cooldown (5 minutes for Ookla; 30 seconds for iperf3)."}.get(state,"Test unavailable."),409)
                     self.json(202,{"status":"started"});return
                 if resource=="diagnostics":
                     if not diagnostic_lock.acquire(blocking=False):raise ManagementError("Diagnostics already running.",409)
