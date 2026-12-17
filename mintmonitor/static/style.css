@@ -56,8 +56,8 @@
 #speed-ookla-consent p{line-height:1.5}
 
 /* The login page uses the dashboard palette without its navigation grid. */
-.login-page{display:grid;place-items:center;min-height:100vh;padding:24px 16px;background:radial-gradient(ellipse at 50% 0%,var(--panel),var(--bg) 72%)}
-.login-shell{width:min(100%,430px);padding:0;margin:0;display:flex;flex-direction:column;gap:24px}
+body.login-page{display:flex;flex-direction:column;justify-content:center;align-items:center;grid-template-columns:none;min-height:100vh;min-height:100dvh;padding:24px 16px;background:radial-gradient(ellipse at 50% 0%,var(--panel),var(--bg) 72%)}
+.login-shell{width:100%;max-width:430px;min-width:0;padding:0;margin:0;display:flex;flex-direction:column;gap:24px}
 .login-brand{justify-content:center}
 .login-panel{padding:32px;box-shadow:0 20px 55px #0002}
 .login-panel h1{margin:0 0 8px;font-size:28px;letter-spacing:-.025em}

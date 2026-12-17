@@ -2,6 +2,14 @@
 "use strict";
 const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
 const html=fs.readFileSync("mintmonitor/static/login.html","utf8");
+const css=fs.readFileSync("mintmonitor/static/style.css","utf8");
+// The dashboard body has a sidebar grid. The login body must explicitly
+// override it with a full-viewport flex layout, on all viewport widths.
+assert.match(html,/<body class="login-page">/);
+const loginStyle=css.match(/body\.login-page\{([^}]+)\}/)[1];
+for (const property of ["display:flex","justify-content:center","align-items:center","grid-template-columns:none"]) {
+  assert.ok(loginStyle.includes(property),"Login layout is missing "+property);
+}
 const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(match=>[match[1],{
   value:"",hidden:false,disabled:false,textContent:"",listeners:{},
   addEventListener(kind,fn){this.listeners[kind]=fn;},focus(){}
