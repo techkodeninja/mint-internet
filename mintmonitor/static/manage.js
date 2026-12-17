@@ -81,7 +81,7 @@
         const current = Number.parseInt(value,10);
         if (current >= range.min && current <= range.max) input.value = current;
         else input.placeholder = "Keep current";
-        hint.textContent = "Current: " + value + ". Custom values are experimental.";
+        hint.textContent = "Current: " + value + ". 10%, 25% and other nonstandard values are experimental.";
         state.powers.push({band,value:current,input});
       }
       const power = field("Transmit power (%)",input);
@@ -89,9 +89,11 @@
       box.append(power,hint);
       if (!input.disabled) {
         const presets = document.createElement("div"); presets.className = "power-presets";
+        const reference = wifi.power_reference_options || [50,100];
         for (const value of wifi.power_options || []) {
           const preset = document.createElement("button");
           preset.type = "button"; preset.textContent = value + "%";
+          if (!reference.includes(value)) preset.title = "Experimental power setting";
           preset.addEventListener("click", () => { input.value = value; });
           presets.append(preset);
         }
@@ -139,9 +141,9 @@
       }
     }
     if (!ssids.length && !Object.keys(radios).length && !Object.keys(powers).length) { status("No Wi-Fi settings changed."); return; }
-    const customPower = Object.values(powers).some(value => !(state.wifi.power_options || []).includes(value));
+    const customPower = Object.values(powers).some(value => !(state.wifi.power_reference_options || [50,100]).includes(value));
     if (!window.confirm("Apply these Wi-Fi changes to your gateway? Wireless devices may disconnect. Use Ethernet to keep access." +
-      (customPower ? " Custom transmit power is experimental; your gateway may reject or ignore it." : ""))) return;
+      (customPower ? " Transmit power other than 50% and 100% is experimental; your gateway may reject or ignore it." : ""))) return;
     const payload = {revision:state.wifi.revision, confirm:true, ssids, radios, powers};
     work(async id => {
       status("Sending settings and verifying gateway readback…");

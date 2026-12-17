@@ -83,7 +83,8 @@ class GatewayTests(unittest.TestCase):
     def test_radio_power_verified_independently(self):
         wifi = self.client.wifi()
         self.assertEqual(wifi["powers"], {"2.4ghz":"100%","5.0ghz":"50%"})
-        self.assertEqual(wifi["power_options"], [50,100])
+        self.assertEqual(wifi["power_options"], [10,25,50,100])
+        self.assertEqual(wifi["power_reference_options"], [50,100])
         self.assertEqual(wifi["power_range"], {"min":10,"max":100})
         with patch("mintmonitor.g4ar.time.sleep"):
             result = self.client.update({"revision":wifi["revision"],"confirm":True,
@@ -91,6 +92,16 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(result["status"], "verified")
         self.assertEqual(result["wifi"]["powers"], {"2.4ghz":"50%","5.0ghz":"100%"})
         self.assertEqual(self.gateway.ap["2.4ghz"]["unrelated"], 7)
+        self.assertEqual(self.gateway.ap["ssids"], AP["ssids"])
+        self.assertEqual(self.gateway.writes, 1)
+
+    def test_low_power_presets_readback(self):
+        wifi = self.client.wifi()
+        with patch("mintmonitor.g4ar.time.sleep"):
+            result = self.client.update({"revision":wifi["revision"],"confirm":True,
+                                         "powers":{"2.4ghz":10,"5.0ghz":25}})
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["wifi"]["powers"], {"2.4ghz":"10%","5.0ghz":"25%"})
         self.assertEqual(self.gateway.ap["ssids"], AP["ssids"])
         self.assertEqual(self.gateway.writes, 1)
 
