@@ -24,7 +24,8 @@ CELL = "/TMI/v1/network/telemetry?get=cell"
 REBOOT = "/TMI/v1/gateway/reset?set=reboot"
 LOGIN = "/TMI/v1/auth/login"
 BANDS = ("2.4ghz", "5.0ghz")
-POWER_OPTIONS = (50, 100)  # Community-reported presets.
+POWER_OPTIONS = (10, 25, 50, 100)  # Dashboard quick presets.
+POWER_REFERENCE_OPTIONS = (50, 100)  # Community-reported choices; other settings are experimental.
 POWER_MIN, POWER_MAX = 10, 100
 BAND_FIELDS = {"2.4ghz": "2.4ghzSsid", "5.0ghz": "5.0ghzSsid"}
 LOCAL_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
@@ -245,6 +246,7 @@ class G4AR:
         powers = {band: value for band in BANDS if (value := radio_power(ap, band)) is not None}
         return {"revision":self.revision(ap), "ssids":rows, "radios":radios,
                 "powers":powers, "power_options":list(POWER_OPTIONS),
+                "power_reference_options":list(POWER_REFERENCE_OPTIONS),
                 "power_range":{"min":POWER_MIN,"max":POWER_MAX}}
 
     def wifi(self):
