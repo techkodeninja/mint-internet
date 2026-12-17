@@ -24,7 +24,7 @@ const current={id:"mint",name:"Mint Home Internet",speed_provider:"off",speed_en
   speed_automatic:false,speed_interval:3600,speed_iperf_available:false,speed_ookla_available:true,speed_ookla_ready:false};
 const fetch=async(path,options)=>{
   requests.push({path,options});
-  let data={persistence_enabled:true};
+  let data={persistence_enabled:true,auth_mode:"gateway"};
   if(path.endsWith("/speed-settings")){
     const body=JSON.parse(options.body);
     data={status:"saved",speed_provider:body.provider,speed_automatic:body.automatic,
@@ -38,7 +38,11 @@ vm.runInNewContext(fs.readFileSync("mintmonitor/static/control.js","utf8"),{
   Date,Number,console
 });
 (async()=>{
-  listeners["mint-connection"]({detail:current});
+  await new Promise(resolve=>setImmediate(resolve));
+  listeners["mint-connection"]({detail:{...current,gateway_login:true,management_enabled:true,management_available:true}});
+  assert.equal($("gateway-credential-form").hidden,true);
+  assert.equal($("save-gateway-password").disabled,true);
+  assert.equal($("admin-form").hidden,true);
   $("speed-provider").value="ookla";$("speed-provider").trigger("change");
   assert.equal($("speed-interval").value,"21600");
   assert.equal($("speed-ookla-consent").hidden,false);

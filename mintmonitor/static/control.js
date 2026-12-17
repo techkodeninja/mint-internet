@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
-  let selected = null, persistence = false, serverBusy = false, diagnosticsBusy = false, cellBusy = false, gatewayBusy = false;
+  let selected = null, persistence = false, gatewayAuth = false, serverBusy = false, diagnosticsBusy = false, cellBusy = false, gatewayBusy = false;
   let speedDirty = false, speedSetupBusy = false;
   const transferBytes = 8 * 1024 * 1024;
   function text(id,value) { $(id).textContent = value; }
@@ -10,8 +10,8 @@
     $("save-speed-settings").disabled = !selected || speedSetupBusy || selected.speed_running;
     $("run-diagnostics").disabled = !selected || diagnosticsBusy;
     $("load-cell").disabled = !selected?.management_enabled || cellBusy;
-    $("save-gateway-password").disabled = !persistence || !selected?.management_available || gatewayBusy;
-    $("disable-management").disabled = !persistence || !selected?.management_enabled || gatewayBusy;
+    $("save-gateway-password").disabled = !persistence || !selected?.management_available || selected?.gateway_login || gatewayBusy;
+    $("disable-management").disabled = !persistence || !selected?.management_enabled || selected?.gateway_login || gatewayBusy;
   }
   document.addEventListener("mint-connection", e => {
     const changed = selected?.id !== e.detail.id;
@@ -22,7 +22,8 @@
       $("gateway-password").value = "";
     }
     if (selected.ddns_enabled) { const status=selected.ddns_status; text("ddns-status",status ? (status.ok?"Last DDNS synchronization succeeded":"Last DDNS synchronization failed") + " · " + new Date(status.ts*1000).toLocaleString() : "Awaiting first DDNS synchronization"); } else text("ddns-status","Dynamic DNS not configured.");
-    text("gateway-credential-note",selected.management_available
+    $("gateway-credential-form").hidden = !!selected.gateway_login;
+    text("gateway-credential-note",selected.gateway_login ? "Gateway management uses your sign-in credentials. Change your password on the gateway." : selected.management_available
       ? selected.name + " · " + (selected.management_enabled ? "Management enabled" : "Connect using the gateway admin password")
       : "Gateway management is unavailable for this connection.");
     if (!serverBusy) {
@@ -113,14 +114,17 @@
     try {
       const info = await json("settings");
       persistence=info.persistence_enabled;
-      text("setup-status",info.setup_required ? "First-run setup: choose a permanent dashboard password." : "Credentials are saved privately on the monitor. Existing passwords are never shown.");
-      $("save-dashboard-password").disabled=!persistence;
+      gatewayAuth=info.auth_mode==="gateway";
+      $("admin-form").hidden=gatewayAuth;
+      text("setup-status",gatewayAuth ? "Signed in using your gateway admin password. No separate dashboard password is needed." : info.setup_required ? "First-run setup: choose a permanent dashboard password." : "Credentials are saved privately on the monitor. Existing passwords are never shown.");
+      $("save-dashboard-password").disabled=!persistence || gatewayAuth;
       if(info.setup_required)location.hash="settings";
     } catch(error) { text("setup-status",error.message); }
     buttons();
   }
   $("admin-form").addEventListener("submit",async e=>{
     e.preventDefault();
+    if(gatewayAuth)return;
     const password=$("dashboard-password").value;
     if(password!==$("dashboard-confirm").value){text("setup-status","Passwords do not match.");return;}
     if(!window.confirm("Save the new dashboard password? You will need to sign in again."))return;
@@ -130,10 +134,10 @@
       text("setup-status",value.message);
       location.replace("/login");
     } catch(error){text("setup-status",error.message);}
-    finally{$("dashboard-password").value="";$("dashboard-confirm").value="";$("save-dashboard-password").disabled=!persistence;}
+    finally{$("dashboard-password").value="";$("dashboard-confirm").value="";$("save-dashboard-password").disabled=!persistence || gatewayAuth;}
   });
   async function gatewayCredentials(password) {
-    if(!selected)return;
+    if(!selected || selected.gateway_login)return;
     const cid=selected.id;gatewayBusy=true;buttons();
     text("gateway-credential-status",password ? "Checking gateway credentials…" : "Disabling management…");
     try {

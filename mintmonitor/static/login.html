@@ -13,7 +13,7 @@
     <div class="brand login-brand"><span class="mark" aria-hidden="true">M</span><span>Mint Internet<small>NETWORK MONITOR</small></span></div>
     <article class="panel login-panel">
       <h1>Sign in</h1>
-      <p class="muted">Use your dashboard credentials, not your gateway password.</p>
+      <p class="muted">Use your Mint/T-Mobile gateway admin password.</p>
       <form id="login-form" method="post" action="/api/v1/auth/login" class="settings-form">
         <label for="login-username">Username
           <input id="login-username" name="username" value="admin" autocomplete="username" required autofocus>
@@ -24,7 +24,7 @@
         <p id="login-status" class="login-error" role="alert" hidden></p>
         <button id="login-submit" type="submit">Sign in</button>
       </form>
-      <p class="login-help">First launch? Use the dashboard password you configured or the temporary password shown in your terminal.</p>
+      <p class="login-help">Gateway management is enabled automatically after sign-in.</p>
     </article>
     <footer>Self-hosted monitor</footer>
   </main>

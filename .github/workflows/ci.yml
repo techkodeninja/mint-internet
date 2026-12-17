@@ -19,6 +19,7 @@ jobs:
           MINT_PASSWORD: ci-local-test-password
         run: |
           cp config.example.json config.json
+          python -c 'import json; p="config.json"; d=json.load(open(p)); d["auth_mode"]="dashboard"; open(p,"w").write(json.dumps(d))'
           docker compose up -d --build
           trap 'docker compose logs; docker compose down -v' EXIT
           curl --fail --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 30 http://127.0.0.1:8080/healthz

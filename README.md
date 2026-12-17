@@ -19,7 +19,7 @@ This is an independent project, not an official Mint Mobile or T-Mobile product.
 - Time-windowed latency, 5G RSRP, and upload/download graphs.
 - Guided Ookla CLI setup and per-connection automatic speed test scheduling; optional rate-limited iperf3 (disabled by default unless configured).
 - Outage, recovery, and public IP change alerts via generic webhooks, Discord, or Telegram.
-- Cookie-session dashboard authentication and explicit HTTP Basic or optional Bearer token API authentication.
+- Gateway-admin sign-in with cookie sessions; optional separate dashboard password and explicit HTTP Basic or read-only Bearer token API authentication.
 - Persistent SQLite storage and configurable retention.
 - Docker Compose deployment without third-party Python packages.
 
@@ -32,15 +32,13 @@ git clone https://github.com/techkodeninja/mint-internet.git
 cd mint-internet
 cp .env.example .env
 cp config.example.json config.json
-# Generate a unique secret and paste it into MINT_PASSWORD in .env:
-openssl rand -hex 24
 chmod 600 .env
 # Edit config.json if your gateway is not 192.168.12.1.
 docker compose up -d --build
 docker compose logs -f
 ```
 
-Visit **http://127.0.0.1:8080** and sign in as `admin` with your configured password. The first sample may take several seconds. Docker Compose binds to localhost by default. From another machine, use an SSH tunnel:
+Visit **http://127.0.0.1:8080** and sign in as `admin` with your Mint/T-Mobile gateway **admin** password (not its Wi-Fi password). No password environment variables are required in gateway mode. The first sample may take several seconds. Docker Compose binds to localhost by default. From another machine, use an SSH tunnel:
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 user@monitor-host
@@ -56,6 +54,7 @@ The configuration file is trusted operator input, read at startup; restart after
 
 | Field | Default / description |
 | --- | --- |
+| `auth_mode` | `gateway` (one local TMI gateway; example default) or `dashboard` (independent password). Omitted: preserve existing independent credentials if present; otherwise use gateway mode when eligible. |
 | `interval` | 60 seconds; 15–3600 |
 | `retention_days` | 30 days; 1–365 |
 | `connections[].id` | Unique lowercase slug |
@@ -71,7 +70,7 @@ The configuration file is trusted operator input, read at startup; restart after
 | `connections[].speed_seconds` | 5 seconds per direction; 1–15 |
 | `connections[].speed_bitrate` | 100 Mbps target per direction; 1–2000 |
 
-Set `MINT_PASSWORD` (minimum 12 characters; use a strong randomly generated secret), `MINT_USERNAME` (default admin), and optionally `MINT_API_TOKEN` (minimum 24 characters). Other runtime settings: `MINT_CONFIG`, `MINT_DB`, `MINT_BIND` (native default 127.0.0.1), and `MINT_PORT` (default 8080). Set `MINT_SECURE_COOKIE=1` for HTTPS-only deployments (including reverse proxies); the default 0 allows native HTTP localhost/SSH-tunnel access.
+Only in separate dashboard mode, set `MINT_PASSWORD` (minimum 12 characters; use a strong randomly generated secret) and optionally `MINT_USERNAME` (default admin). In either mode, optionally set `MINT_API_TOKEN` (minimum 24 characters). Other runtime settings: `MINT_CONFIG`, `MINT_DB`, `MINT_BIND` (native default 127.0.0.1), and `MINT_PORT` (default 8080). Set `MINT_SECURE_COOKIE=1` for HTTPS-only deployments (including reverse proxies); the default 0 allows native HTTP localhost/SSH-tunnel access.
 
 ### Multiple internet connections / UniFi dual WAN
 
@@ -105,15 +104,21 @@ cp -n config.example.json config.json
 python3 -m mintmonitor
 ```
 
-If no dashboard password was configured or saved, in an interactive terminal with the default localhost binding the app prints a randomly generated temporary password. Open the dashboard with that password, choose **Settings → Save dashboard password**, then sign in again using the permanent password. The temporary credential is never saved. Select your TMI link and enter its local admin password under **Settings → Connect and save**. The app verifies the gateway login and AP schema before saving, and management becomes available immediately. You can disable stored gateway management from Settings. A protected `data/credentials.json` (mode 0600, or the same directory as the configured database) stores the salted dashboard hash and gateway admin passwords; the latter must be recoverable for local gateway authentication and are not encrypted at rest. Never publish this file or send it to a third party. Saved credentials override startup environment values. Do not expose the login or authenticated API over untrusted HTTP networks; use HTTPS or an SSH tunnel. Headless or non-loopback first-time startup still requires a strong `MINT_PASSWORD` or previously saved dashboard password.
+### Gateway sign-in (recommended for a single Mint gateway)
+
+The example config enables `"auth_mode": "gateway"`. To switch an existing installation, add that top-level key to your own `config.json` (keep all your existing connections and data), then restart. Use `admin` and the actual gateway admin password on the web login screen. Neither `MINT_PASSWORD` nor `MINT_GATEWAY_PASSWORD` is needed; old dashboard credentials are ignored in this mode. The gateway verifies the password live, and management becomes available immediately after a successful login. The entered gateway password is retained in the monitor's process memory for management, not written to disk by this login flow. Restarting requires sign-in again. Change the admin password on the gateway itself and sign out/in to refresh the credential. If the gateway is unreachable or does not support the TMI login API, new sign-ins fail closed; use separate dashboard mode if you need to monitor during gateway outages. Previously issued local sessions remain valid until expiry, logout, restart or successful login with a changed gateway password. Restrict dashboard access to localhost, a trusted LAN or an encrypted VPN/reverse proxy. Never expose gateway credentials on an untrusted plain HTTP connection.
+
+### Separate dashboard sign-in (optional)
+
+Set `"auth_mode": "dashboard"` for multiple gateways, generic monitoring, or an independent dashboard password. If you omit `auth_mode`, the application preserves legacy configured or saved dashboard credentials; otherwise a single eligible local TMI gateway defaults to gateway login. With separate dashboard mode, a first interactive localhost launch without a password prints a temporary randomly generated password. Sign in and save a permanent password in Settings; headless or non-loopback startup needs `MINT_PASSWORD` or a saved dashboard hash. Connect a TMI gateway in **Settings → Connect and save**, or supply its management password through the environment. A protected mode-0600 `data/credentials.json` stores the salted dashboard hash and any explicitly saved gateway credentials (recoverable, not encrypted at rest). Saved credentials override startup environment values in separate dashboard mode. Never share this file. Switching to gateway mode does not delete existing saved credentials; they are ignored for the login gateway.
 
 ### Web login and sessions
 
-Open the dashboard URL in a browser. The dedicated sign-in page uses the same dashboard username and password as before; it does **not** use your gateway password. Existing stored passwords and startup credentials continue to work. There is a **Sign out** button in the navigation. Sessions are issued as random opaque, HttpOnly, SameSite=Strict cookies; the server tracks them in memory, expires inactive sessions after an hour and all sessions after 12 hours, and revokes the relevant session on sign-out. A restart or dashboard password change invalidates all sessions, requiring a fresh sign-in. Dashboard polling counts as activity. The login and Basic API password attempts are rate-limited (eight concurrent/failed attempts per peer per minute, with an overall limit of 60); a reverse proxy may cause multiple clients to share the same peer limit.
+Open the dashboard URL in a browser. The dedicated login page identifies the credential required by the selected authentication mode. There is a **Sign out** button in the navigation. Sessions are random opaque, HttpOnly, SameSite=Strict cookies; the server tracks them in memory, expires inactive sessions after an hour and all sessions after 12 hours, and revokes the relevant session on sign-out. Dashboard polling counts as activity. The login and Basic API password attempts are rate-limited (eight concurrent/failed attempts per peer per minute, with an overall limit of 60); a reverse proxy may cause multiple clients to share the same peer limit. Basic API requests in gateway mode verify the password live; prefer a monitoring-only API token for frequent polling.
 
 For a reverse proxy such as Nginx Proxy Manager, use HTTPS and set `MINT_SECURE_COOKIE=1` so the browser sends session cookies only over HTTPS. Stop using HTTP on untrusted LANs or across the internet; without TLS credentials and cookies are not protected in transit. The native loopback-only HTTP interface remains available by default for local use or SSH tunneling. Deploy separate instances on separate hostnames if possible, because cookies are scoped to hostnames, not ports.
 
-Optionally use a mode-0600 `.env` for native Linux; the application reads literal assignments automatically without executing shell syntax. Existing environment values override `.env` settings, and `config.json` is detected automatically when `MINT_CONFIG` is omitted. For a shell launch using environment variables with one TMI gateway:
+Optionally use a mode-0600 `.env` for native Linux; the application reads literal assignments automatically without executing shell syntax. Existing environment values override `.env` settings, and `config.json` is detected automatically when `MINT_CONFIG` is omitted. Only for separate dashboard mode, a shell launch can use environment variables:
 
 ```bash
 export MINT_CONFIG="$PWD/config.json"
@@ -126,7 +131,7 @@ Open the dashboard using HTTPS or an encrypted SSH tunnel, sign in, then select 
 
 **Wi-Fi radio transmit power (experimental):** When the gateway returns a recognized `transmissionPower` percentage field, the dashboard shows the current value independently for 2.4 GHz and 5 GHz and lets you enter an integer from 10% to 100%, with quick presets at 10%, 25%, 50% and 100%. The 50% and 100% choices follow the community [HINT Control 1.16.0 release](https://github.com/zacharee/ArcadyanKVD21Control/releases); 10%, 25%, and all other nonstandard percentages are experimental, not verified settings for every G4AR firmware. The firmware may reject or ignore them. Other existing percentage values are displayed and preserved unless changed. If the field is missing or has a different format, the control is disabled. This is Wi-Fi transmit power, not cellular tower signal strength, and the percentage does not measure actual RF output. Values outside 10–100%, including values above 100%, cannot be written. Use Ethernet when testing; the app verifies configuration readback, not physical transmit power.
 
-For Docker Compose, set `MINT_GATEWAY_PASSWORD` in the protected local `.env` and recreate the service. For systemd, set it in the root-owned environment file and restart the service. For multiple TMI connections in a native deployment, use `MINT_GATEWAY_PASSWORD_<ID>` (uppercase slug, hyphens replaced with underscores, e.g. `MINT_GATEWAY_PASSWORD_MINT`), not the generic variable. For multi-gateway Docker deployments, pass each corresponding variable into the container explicitly. The monitoring token remains read-only: management requires dashboard Basic authentication. Gateway management is only enabled for configured TMI connections with a literal private/local IPv4 origin.
+In separate dashboard mode only: for Docker Compose, set `MINT_GATEWAY_PASSWORD` in the protected local `.env` and recreate the service. For systemd, set it in the root-owned environment file and restart the service. For multiple TMI connections in a native deployment, use `MINT_GATEWAY_PASSWORD_<ID>` (uppercase slug, hyphens replaced with underscores, e.g. `MINT_GATEWAY_PASSWORD_MINT`), not the generic variable. For multi-gateway Docker deployments, pass each corresponding variable into the container explicitly. The monitoring token remains read-only: management requires an authenticated administrator session or explicit Basic authentication. Gateway management is only enabled for configured TMI connections with a literal private/local IPv4 origin.
 
 **Compatibility and precautions:** The implementation targets the community-documented G4AR firmware 1.00.18 shape: `auth/login`, `network/configuration/v2?get=ap` and `?set=ap`, `network/telemetry?get=clients`, and `gateway/reset?set=reboot`. It requires the v2 `ssids` array and rejects unknown settings, missing/masked Wi-Fi keys, and stale revisions. The complete current AP configuration stays on the server; only allowlisted fields are modified and transmitted back to the gateway. Passwords and bearer tokens are never returned to the browser or stored in SQLite. The app makes one write request and checks readback; if the outcome is uncertain, reload over Ethernet before retrying. It does not automatically roll back or replay changes. Firmware can reject certain changes even when the fields are present.
 
@@ -292,7 +297,7 @@ python3 -m mintmonitor
 
 Open http://127.0.0.1:8080 (or use the SSH tunnel described above). The native default database is `data/monitor.sqlite3`.
 
-For a persistent systemd installation, install the code under `/opt/mint-internet`, create a dedicated non-login system user, make `/var/lib/mint-internet` writable by that user, copy `config.example.json` to `/etc/mint-internet/config.json`, and use the example unit in [deploy/mint-internet.service](deploy/mint-internet.service). Set `MINT_PASSWORD` and any optional notification settings in a root-owned mode-0600 file at `/etc/mint-internet/environment`. Use `sudo systemctl daemon-reload && sudo systemctl enable --now mint-internet` after installing the unit in `/etc/systemd/system/`. The service binds to localhost; use HTTPS or an SSH tunnel for remote access.
+For a persistent systemd installation, install the code under `/opt/mint-internet`, create a dedicated non-login system user, make `/var/lib/mint-internet` writable by that user, copy `config.example.json` to `/etc/mint-internet/config.json`, and use the example unit in [deploy/mint-internet.service](deploy/mint-internet.service). Create an empty environment file for gateway mode, or set `MINT_PASSWORD` for separate dashboard mode and any optional notification settings in a root-owned mode-0600 file at `/etc/mint-internet/environment`. Use `sudo systemctl daemon-reload && sudo systemctl enable --now mint-internet` after installing the unit in `/etc/systemd/system/`. The service binds to localhost; use HTTPS or an SSH tunnel for remote access.
 
 ## Development and tests
 

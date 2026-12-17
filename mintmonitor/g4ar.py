@@ -208,7 +208,7 @@ class G4AR:
             raise ManagementError("Unexpected gateway login response.") from None
         except ManagementError as error:
             if error.upstream in (401, 403):
-                raise ManagementError("Gateway login rejected. Check the gateway admin password.", 502) from None
+                raise ManagementError("Gateway login rejected. Check the gateway admin password.", 502, upstream=error.upstream) from None
             raise
         self.token = token
         self.token_until = time.monotonic() + 600

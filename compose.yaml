@@ -5,7 +5,7 @@ services:
     ports:
       - "${MINT_PUBLISH:-127.0.0.1}:8080:8080"
     environment:
-      MINT_PASSWORD: ${MINT_PASSWORD:?Set a strong dashboard password in .env}
+      MINT_PASSWORD: ${MINT_PASSWORD:-}
       MINT_USERNAME: ${MINT_USERNAME:-admin}
       MINT_SECURE_COOKIE: ${MINT_SECURE_COOKIE:-0}
       MINT_API_TOKEN: ${MINT_API_TOKEN:-}

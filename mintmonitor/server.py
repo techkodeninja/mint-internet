@@ -1,6 +1,7 @@
 """Authenticated monitoring, opt-in gateway management and local administration."""
 import base64
 import hmac
+import html
 import json
 import logging
 import os
@@ -29,7 +30,7 @@ PUBLIC_ASSETS = {"/login":("login.html","text/html; charset=utf-8"),
 TRANSFER_SIZE = 8 * 1024 * 1024
 
 def verify_login(username, password, settings):
-    if not isinstance(username,str) or not isinstance(password,str):
+    if settings.auth_gateway or not isinstance(username,str) or not isinstance(password,str) or not password:
         return False
     try:
         user_ok = hmac.compare_digest(username.encode(),settings.username.encode())
@@ -39,14 +40,14 @@ def verify_login(username, password, settings):
     except UnicodeError:
         return False
 
-def authorized(header, settings):
+def authorized(header, settings, verify=verify_login):
     if header.startswith("Bearer ") and settings.token:
         return hmac.compare_digest(header[7:].encode(), settings.token.encode())
     if header.startswith("Basic "):
         try:
             raw = base64.b64decode(header[6:], validate=True)
             username,password = raw.decode().split(":",1)
-            return verify_login(username,password,settings)
+            return verify(username,password,settings)
         except (ValueError, UnicodeError):
             return False
     return False
@@ -57,6 +58,9 @@ def handler_factory(settings, storage, monitor=None):
     saved = store.read() if store else {}
     connections = {c.id:c for c in settings.connections}
     managers = managers_for(settings.connections,saved.get("gateways"))
+    # The login gateway must be verified live, not via a stale cached credential.
+    if settings.auth_gateway:
+        managers.pop(settings.auth_gateway, None)
     admin_lock = threading.RLock()
     sessions = Sessions()
     login_throttle = LoginThrottle()
@@ -64,10 +68,33 @@ def handler_factory(settings, storage, monitor=None):
     diagnostic_lock = threading.Lock()
     transfer_payload = None
 
+    def authenticate(username, password, current):
+        if not current.auth_gateway:
+            return verify_login(username, password, current)
+        if username != "admin" or not isinstance(password, str) or not 1 <= len(password) <= 256:
+            return False
+        # Login uses only the administrator-configured private gateway. No browser
+        # supplied target or saved password can bypass the gateway's authentication.
+        c = connections[current.auth_gateway]
+        with admin_lock:
+            existing = managers.get(c.id)
+            candidate = existing if existing and hmac.compare_digest(existing.password.encode(), password.encode()) else G4AR(c, password, existing.lock if existing else None)
+            try:
+                with candidate.lock:
+                    candidate.login()
+            except ManagementError as error:
+                if error.upstream in (401, 403):
+                    return False
+                raise ManagementError("Unable to verify the gateway login. Check that the Mint gateway is reachable and supports the TMI login API.", 503) from None
+            if existing and existing is not candidate:
+                sessions.clear()
+            managers[c.id] = candidate
+            return True
+
     def status(c):
         last = storage.latest("samples",c.id)
         return {"id":c.id,"name":c.name,"adapter":c.adapter,"gateway_url":c.gateway,"ping_target":c.ping_target,
-                "management_enabled":c.id in managers,"management_available":c.adapter=="tmi" and local_gateway(c.gateway),
+                "gateway_login":c.id==settings.auth_gateway,"management_enabled":c.id in managers,"management_available":c.adapter=="tmi" and local_gateway(c.gateway),
                 "ddns_enabled":bool(c.ddns),"ddns_status":(storage.ddns(c.id,json.dumps(c.ddns,sort_keys=True)) if c.ddns else None),
                 **(monitor.speed_info(c) if monitor else {"speed_enabled":bool(c.speed_host),"speed_running":False,
                     "speed_provider":"iperf3" if c.speed_host else "off","speed_automatic":bool(c.speed_host),
@@ -127,8 +154,13 @@ def handler_factory(settings, storage, monitor=None):
                 if ticket is None:
                     self._api_role = "limited"
                 else:
-                    valid = authorized(header,active)
-                    login_throttle.finish(ticket,valid)
+                    valid = False
+                    try:
+                        valid = authorized(header,active,authenticate)
+                    except ManagementError:
+                        self._api_role = "unavailable"
+                    finally:
+                        login_throttle.finish(ticket,valid)
                     if valid: self._api_role = "admin"
             elif header.startswith("Bearer ") and authorized(header,active):
                 self._api_role = "monitor"
@@ -137,11 +169,15 @@ def handler_factory(settings, storage, monitor=None):
         def rate_limited(self):
             self.json(429,{"error":"Too many login attempts. Try again in one minute."},{"Retry-After":str(ATTEMPT_WINDOW)})
 
+        def gateway_unavailable(self):
+            self.json(503,{"error":"Unable to verify the gateway login. Check that the Mint gateway is reachable and supports the TMI login API."})
+
         def auth(self):
             if self.session_valid(): return True
             role = self.api_role()
             if role in ("admin","monitor"): return True
             if role == "limited": self.rate_limited(); return False
+            if role == "unavailable": self.gateway_unavailable(); return False
             # Never emit a Basic challenge: browsers must show the login page.
             self.json(401,{"error":"Authentication required. Sign in again."})
             return False
@@ -151,6 +187,7 @@ def handler_factory(settings, storage, monitor=None):
             role = self.api_role()
             if role == "admin": return True
             if role == "limited": self.rate_limited(); return False
+            if role == "unavailable": self.gateway_unavailable(); return False
             code = 401 if self.browser_request() else 403
             self.json(code,{"error":"Dashboard administrator authentication required."})
             return False
@@ -170,8 +207,15 @@ def handler_factory(settings, storage, monitor=None):
             if ticket is None:
                 self.rate_limited(); return
             with admin_lock:
-                valid = verify_login(body["username"],body["password"],active)
-                login_throttle.finish(ticket,valid)
+                valid = False
+                try:
+                    valid = authenticate(body["username"],body["password"],active)
+                except ManagementError:
+                    self.gateway_unavailable(); return
+                except UnicodeError:
+                    valid = False
+                finally:
+                    login_throttle.finish(ticket,valid)
                 if not valid:
                     self.json(401,{"error":"Incorrect username or password."}); return
                 sessions.revoke(self.session_token())
@@ -212,7 +256,7 @@ def handler_factory(settings, storage, monitor=None):
 
         def setup_info(self):
             return {"setup_required":active.bootstrap,"persistence_enabled":store is not None,
-                    "username":active.username,"browser_test_bytes":TRANSFER_SIZE}
+                    "username":active.username,"auth_mode":"gateway" if active.auth_gateway else "dashboard","browser_test_bytes":TRANSFER_SIZE}
 
         def do_GET(self):
             nonlocal transfer_payload
@@ -227,7 +271,16 @@ def handler_factory(settings, storage, monitor=None):
                 self.redirect("/"); return
             if parsed.path in PUBLIC_ASSETS:
                 file,content_type=PUBLIC_ASSETS[parsed.path]
-                self.send(200,(STATIC/file).read_bytes(),content_type); return
+                if parsed.path == "/login":
+                    page = (STATIC/file).read_text(encoding="utf-8")
+                    if not active.auth_gateway:
+                        page = page.replace("Use your Mint/T-Mobile gateway admin password.", "Use your separate dashboard credentials.")
+                        page = page.replace("Gateway management is enabled automatically after sign-in.", "First launch? Use the dashboard password you configured or the temporary password shown in your terminal.")
+                    page = page.replace('value="admin"', 'value="'+html.escape(active.username,quote=True)+'"')
+                    self.send(200,page.encode(),content_type)
+                else:
+                    self.send(200,(STATIC/file).read_bytes(),content_type)
+                return
             if not self.auth(): return
             if parsed.path in ASSETS:
                 file,content_type=ASSETS[parsed.path]
@@ -320,6 +373,7 @@ def handler_factory(settings, storage, monitor=None):
                 self.json(400,{"error":"Invalid JSON request."});return
             try:
                 if path=="/api/v1/settings":
+                    if active.auth_gateway:raise ManagementError("Change the admin password on your gateway, not in this dashboard.",409)
                     if not store:raise ManagementError("Persistent settings unavailable.",409)
                     if set(body)!={"password","confirm"} or body["confirm"] is not True:raise ManagementError("Confirmation required.",400)
                     try: hashed=password_hash(body["password"])
@@ -332,6 +386,7 @@ def handler_factory(settings, storage, monitor=None):
                               {"Set-Cookie":session_cookie(secure=active.secure_cookie)});return
                 cid=parts[3]; c=connections[cid]
                 if resource=="credentials":
+                    if cid==active.auth_gateway:raise ManagementError("Gateway management uses your sign-in credentials. Sign out and back in to refresh them.",409)
                     if not store or c.adapter!="tmi" or not local_gateway(c.gateway):raise ManagementError("Local TMI gateway and persistent storage required.",409)
                     if set(body)!={"password","confirm"} or body["confirm"] is not True or not isinstance(body["password"],str) or len(body["password"])>256:
                         raise ManagementError("Invalid gateway password or confirmation.",400)
