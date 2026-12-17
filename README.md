@@ -72,7 +72,7 @@ The configuration file is trusted operator input, read at startup; restart after
 
 Only in separate dashboard mode, set `MINT_PASSWORD` (minimum 12 characters; use a strong randomly generated secret) and optionally `MINT_USERNAME` (default admin). In either mode, optionally set `MINT_API_TOKEN` (minimum 24 characters). Other runtime settings: `MINT_CONFIG`, `MINT_DB`, `MINT_BIND` (native default 127.0.0.1), and `MINT_PORT` (default 8080). Set `MINT_SECURE_COOKIE=1` for HTTPS-only deployments (including reverse proxies); the default 0 allows native HTTP localhost/SSH-tunnel access.
 
-### Multiple internet connections / UniFi dual WAN
+### Multiple internet connections / dual WAN
 
 Add one entry per link, with unique IDs and gateway origins. Each connection is polled separately. **The monitor must actually route each probe through its intended WAN.** A connection name or target gateway IP alone does not select an internet path. For instance, use separate local source IPv4 addresses with policy-based routing, or deploy one instance per WAN/VLAN. Source binding applies to ping, HTTP and iperf3. In Docker bridge mode the source address must exist in the container; for dedicated source IPs, configure a suitable macvlan/ipvlan network, host networking with equivalent security settings, or separate VMs. If two gateways share 192.168.12.1, isolate them in different routing domains or run separate instances. Default-route failover can otherwise make both monitors report the surviving WAN.
 
@@ -177,7 +177,7 @@ Select a provider in Settings, then click **Performance history → Run server t
 
 ### Diagnostics, cellular details and multi-WAN
 
-Use Diagnostics to check the configured ping target, packet loss, RTT standard deviation (variation, not one-way jitter), public IPv4 and system DNS lookup of the public-IP provider. No arbitrary destinations can be entered from the browser. Serving-cell telemetry is an authenticated, allowlisted G4AR request; firmware may return an unsupported format. Multi-connection cards show each configured link's probe status but do not assert which WAN UniFi has selected; use policy routing and/or isolated monitoring instances to identify each path. Direct UniFi controller integration, tower geolocation, traceroute, usage counters and scheduled/automatic gateway reboot are not implemented.
+Use Diagnostics to check the configured ping target, packet loss, RTT standard deviation (variation, not one-way jitter), public IPv4 and system DNS lookup of the public-IP provider. No arbitrary destinations can be entered from the browser. Serving-cell telemetry is an authenticated, allowlisted G4AR request; firmware may return an unsupported format. Multi-connection cards show each configured link's probe status but do not assert which WAN your router has selected; use policy routing and/or isolated monitoring instances to identify each path. Direct router controller integration, tower geolocation, traceroute, usage counters and scheduled/automatic gateway reboot are not implemented.
 
 ### Prometheus / Grafana
 
@@ -195,7 +195,7 @@ scrape_configs:
       - targets: ["mint.example.internal"]
 ```
 
-Metrics include `mint_probe_online`, `mint_sample_age_seconds`, `mint_latency_ms`, `mint_packet_loss_percent`, `mint_rtt_variation_ms`, `mint_availability_24h_percent`, `mint_signal_rsrp`, `mint_signal_sinr`, `mint_download_mbps` and `mint_upload_mbps`, labeled by connection and cellular radio where relevant. Unavailable readings are omitted; check sample age. Grafana can visualize these metrics from Prometheus and Home Assistant/n8n can use the authenticated REST endpoints and existing webhooks. A packaged Grafana dashboard and native Home Assistant/UniFi plugins are not included.
+Metrics include `mint_probe_online`, `mint_sample_age_seconds`, `mint_latency_ms`, `mint_packet_loss_percent`, `mint_rtt_variation_ms`, `mint_availability_24h_percent`, `mint_signal_rsrp`, `mint_signal_sinr`, `mint_download_mbps` and `mint_upload_mbps`, labeled by connection and cellular radio where relevant. Unavailable readings are omitted; check sample age. Grafana can visualize these metrics from Prometheus and Home Assistant/n8n can use the authenticated REST endpoints and existing webhooks. A packaged Grafana dashboard and a native Home Assistant plugin are not included.
 
 ### Optional Dynamic DNS (No-IP or Cloudflare)
 

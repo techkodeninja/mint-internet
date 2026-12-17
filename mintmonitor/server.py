@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import os
+import socketserver
 import threading
 import time
 from dataclasses import replace
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import __version__
 from .credentials import Credentials, password_hash, verify_password
 from .g4ar import ManagementError, managers_for, G4AR, local_gateway
 from .integrations import diagnostics, prometheus
@@ -51,6 +53,14 @@ def authorized(header, settings, verify=verify_login):
         except (ValueError, UnicodeError):
             return False
     return False
+
+class Server(ThreadingHTTPServer):
+    # HTTPServer.server_bind does a reverse DNS lookup for its own name, which can
+    # block for over 30 seconds on macOS. Nothing here uses that name.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 def handler_factory(settings, storage, monitor=None):
     active = settings
@@ -104,7 +114,7 @@ def handler_factory(settings, storage, monitor=None):
                 "uptime_24h":storage.uptime(c.id,time.time()-86400),"speed":storage.latest("speeds",c.id)}
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "MintInternet/0.2"
+        server_version = f"MintInternet/{__version__}"
         sys_version = ""
 
         def log_message(self,fmt,*args):
@@ -424,6 +434,6 @@ def handler_factory(settings, storage, monitor=None):
     return Handler
 
 def serve(settings,storage,monitor=None):
-    with ThreadingHTTPServer((settings.bind,settings.port),handler_factory(settings,storage,monitor)) as http:
+    with Server((settings.bind,settings.port),handler_factory(settings,storage,monitor)) as http:
         logging.info("Mint Internet listening on %s:%s",settings.bind,settings.port)
         http.serve_forever()
