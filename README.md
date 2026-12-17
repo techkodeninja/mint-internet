@@ -165,7 +165,9 @@ All alerts are disabled until configured. Set any combination of:
 - `MINT_DISCORD_WEBHOOK`: incoming Discord webhook URL.
 - `MINT_TELEGRAM_TOKEN` and `MINT_TELEGRAM_CHAT`: Telegram bot token and chat ID.
 
-Event kinds: `outage`, `recovered`, `ip_changed`. Notifications are sent once per detected transition, without the actual IP address in alert text. They are best-effort: failures are logged without secrets, and they are not queued or retried. The event log remains available locally. Alert delivery requires working internet routing from the monitor; an alert during a total outage may fail. A single failed sample can trigger a transition, so tune the interval and probe targets accordingly.
+Weak-signal alerts are separate and off by default. Set `MINT_SIGNAL_ALERTS=1` to be told when a 4G or 5G band's RSRP drops below `MINT_RSRP_THRESHOLD` (default -110 dBm) or its SINR below `MINT_SINR_THRESHOLD` (default 0 dB). You get one alert per drop, at most one per band every `MINT_SIGNAL_COOLDOWN` minutes (default 5). This needs a gateway that reports signal readings; alerts also appear in the event log.
+
+Event kinds: `outage`, `recovered`, `ip_changed`, `weak_signal`. Notifications are sent once per detected transition, without the actual IP address in alert text. They are best-effort: failures are logged without secrets, and they are not queued or retried. The event log remains available locally. Alert delivery requires working internet routing from the monitor; an alert during a total outage may fail. A single failed sample can trigger a transition, so tune the interval and probe targets accordingly.
 
 ## Advanced control center
 

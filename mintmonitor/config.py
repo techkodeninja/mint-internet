@@ -105,6 +105,10 @@ class Settings:
     bootstrap: bool = False
     secure_cookie: bool = False
     auth_gateway: str | None = None
+    signal_alerts: bool = False
+    rsrp_threshold: int = -110
+    sinr_threshold: int = 0
+    signal_cooldown: int = 5
 
     @classmethod
     def load(cls):
@@ -153,6 +157,12 @@ class Settings:
         secure_cookie = os.environ.get("MINT_SECURE_COOKIE","0")
         if secure_cookie not in ("0","1"):
             raise ValueError("MINT_SECURE_COOKIE must be 0 or 1")
+        signal_alerts = os.environ.get("MINT_SIGNAL_ALERTS") or "0"
+        if signal_alerts not in ("0","1"):
+            raise ValueError("MINT_SIGNAL_ALERTS must be 0 or 1")
+        rsrp = integer(os.environ.get("MINT_RSRP_THRESHOLD") or "-110", "MINT_RSRP_THRESHOLD", -140, -40)
+        sinr = integer(os.environ.get("MINT_SINR_THRESHOLD") or "0", "MINT_SINR_THRESHOLD", -20, 40)
+        cooldown = integer(os.environ.get("MINT_SIGNAL_COOLDOWN") or "5", "MINT_SIGNAL_COOLDOWN", 0, 1440)
         webhook = os.environ.get("MINT_WEBHOOK_URL")
         discord = os.environ.get("MINT_DISCORD_WEBHOOK")
         return cls(connections, db,
@@ -163,4 +173,5 @@ class Settings:
                    username, password, token, url(webhook, "webhook") if webhook else None,
                    url(discord, "discord webhook") if discord else None,
                    os.environ.get("MINT_TELEGRAM_TOKEN", ""), os.environ.get("MINT_TELEGRAM_CHAT", ""),
-                   credential_path, saved_hash, bootstrap, secure_cookie == "1", auth_gateway)
+                   credential_path, saved_hash, bootstrap, secure_cookie == "1", auth_gateway,
+                   signal_alerts == "1", rsrp, sinr, cooldown)
