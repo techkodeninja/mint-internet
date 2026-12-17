@@ -1,0 +1,26 @@
+[Unit]
+Description=Mint Internet monitoring service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=mint-internet
+Group=mint-internet
+WorkingDirectory=/opt/mint-internet
+EnvironmentFile=/etc/mint-internet/environment
+Environment=MINT_CONFIG=/etc/mint-internet/config.json
+Environment=MINT_DB=/var/lib/mint-internet/monitor.sqlite3
+Environment=MINT_BIND=127.0.0.1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m mintmonitor
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mint-internet
+
+[Install]
+WantedBy=multi-user.target

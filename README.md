@@ -150,7 +150,17 @@ Availability is the fraction of recorded samples for which ping or HTTPS public-
 
 ## Run without Docker
 
-Python 3.12+, SQLite (bundled with typical Python distributions), curl, Linux iputils-ping and optional iperf3 are required.
+Docker is optional. Python 3.12+, SQLite (bundled with typical Python distributions), curl, Linux iputils-ping and optional iperf3 are required. On a Debian/Ubuntu release providing Python 3.12 or newer:
+
+```bash
+sudo apt update
+sudo apt install python3 curl iputils-ping iperf3 git
+python3 --version
+git clone https://github.com/techkodeninja/mint-internet.git
+cd mint-internet
+```
+
+No pip install, Node.js runtime, or database server is necessary.
 
 ```bash
 cp config.example.json config.json
@@ -159,7 +169,9 @@ read -rsp "Dashboard password: " MINT_PASSWORD; export MINT_PASSWORD
 python3 -m mintmonitor
 ```
 
-Open http://127.0.0.1:8080. The native default database is `data/monitor.sqlite3`.
+Open http://127.0.0.1:8080 (or use the SSH tunnel described above). The native default database is `data/monitor.sqlite3`.
+
+For a persistent systemd installation, install the code under `/opt/mint-internet`, create a dedicated non-login system user, make `/var/lib/mint-internet` writable by that user, copy `config.example.json` to `/etc/mint-internet/config.json`, and use the example unit in [deploy/mint-internet.service](deploy/mint-internet.service). Set `MINT_PASSWORD` and any optional notification settings in a root-owned mode-0600 file at `/etc/mint-internet/environment`. Use `sudo systemctl daemon-reload && sudo systemctl enable --now mint-internet` after installing the unit in `/etc/systemd/system/`. The service binds to localhost; use HTTPS or an SSH tunnel for remote access.
 
 ## Development and tests
 
